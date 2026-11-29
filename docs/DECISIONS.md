@@ -2,20 +2,12 @@
 
 ## Approved project scope
 
-PitchLens is a solo university project. The approved core scope consists of these ten features.
+PitchLens is a solo university project for football detection and tracking.
 
 1. Player, goalkeeper, referee and ball detection
-2. Player and ball tracking
+2. People and ball tracking
 3. Automatic team classification
-4. Camera calibration and 2D pitch mapping
-5. Player speed and distance covered
-6. Ball possession analysis
-7. Automatic pass detection
-8. Automatic shot detection
-9. Player and team heatmaps
-10. Interactive analytics dashboard
-
-Optional future features are tracked separately in [PROGRESS.md](PROGRESS.md#optional-future-features). They can enter implementation after the core features are complete, integrated, and tested. Each optional feature requires explicit approval and separate implementation authorization.
+4. Streamlit dashboard and CLI using the same processing engine
 
 ## Approved development workflow
 
@@ -53,7 +45,7 @@ Optional future features are tracked separately in [PROGRESS.md](PROGRESS.md#opt
 
 ## Delegated object detection implementation
 
-- The complete object detection feature is authorized through dataset preparation, leakage-aware splitting, training, evaluation, module implementation and verification. Authorization has since been extended through Feature #04 camera calibration and 2D pitch mapping.
+- The complete object detection feature is authorized through dataset preparation, leakage-aware splitting, training, evaluation, module implementation and verification.
 - Use local computation, a $0 project budget, and the RTX 2060 SUPER with 8 GB VRAM as the primary hardware. Keep external storage paths configurable and never commit datasets, weights or generated experiments.
 
 - Prepare the approved exports with the mapping `0: player`, `1: goalkeeper`, `2: referee`, `3: ball`, removing goal and corner annotations. Preserve the raw exports. Target a reproducible 80/10/10 split while keeping known related frames and augmentations together and documenting provenance limits.
@@ -67,29 +59,17 @@ Optional future features are tracked separately in [PROGRESS.md](PROGRESS.md#opt
 
 ## Foundation Reliability dataset audit
 
-The developer supplied and authorized auditing three additional detection exports, the Roboflow field-landmark v18 export and the complete SoccerNet Calibration 2023 validation archive. The dataset audit has its own output directory under external storage at `outputs/dataset-audit-v1`. Keep SoccerNet validation isolated from training and model selection. The approved detection candidate retains Players v10, compatible Objects v1 crops and screened new Wrkplace broadcasts. IFAP is reserved for domain evaluation and Football Player Referee and Goalkeeper is excluded. The [candidate checkpoint](DETECTION_CANDIDATE_V1.md) records its split reservation and development baseline. Retraining requires architectural review and authorization.
-
-## Preliminary recommendations
-
-The candidates are YOLO, ByteTrack, OpenCV, scikit-learn, K-means, NumPy, pandas, mplsoccer, and Streamlit. This list is subject to developer approval and does not establish dependencies.
+The Foundation Reliability audit covers the two baseline detection datasets and the three additional detection exports. Its output directory is `outputs/dataset-audit-v1` under external storage. Keep SoccerNet Calibration 2023 validation isolated from training and model selection. GSR leakage screening still reads existing archived fingerprints for that validation set and the Roboflow field export. The approved detection candidate retains Players v10, compatible Objects v1 crops and screened new Wrkplace broadcasts. IFAP is reserved for domain evaluation and Football Player Referee and Goalkeeper is excluded. The [candidate checkpoint](DETECTION_CANDIDATE_V1.md) records its split reservation and development baseline. Retraining requires architectural review and authorization.
 
 ## Open decisions
 
 The project license and implementation details not yet decided remain open.
 
-## Authorized tracking implementation
+## Tracking implementation
 
-- Feature #02 is authorized through implementation and verification. Keep the accepted detector checkpoint and 960-pixel inference. Use the pinned Ultralytics ByteTrack separately for each person class, with time-based lost-track buffers. Use a separate confidence and motion-gated single-ball tracker with explicitly marked extrapolations and cut resets. The free `lap==0.5.12` package supplies ByteTrack's assignment solver.
+- The original tracker used one Ultralytics ByteTrack instance per person class. The shared engine now uses one BoT-SORT instance per class with sparse optical-flow compensation and ReID disabled. The separate confidence- and motion-gated ball tracker marks extrapolations and resets at cuts. The pinned `lap` package supplies the assignment solver.
 - Track identifiers are scoped by video, camera segment and class. Camera-cut detection is a heuristic; tracking parameters and source FPS are documented in [TRACKING.md](TRACKING.md). These outputs are estimates and do not establish tracking accuracy without ground truth.
 
-## Feature #03 decision: segment-local team classification
+## Historical team classification baselines
 
-Use torso LAB color and deterministic two-means on bounded, smoothed per-track samples. Team IDs are segment-local and may change at camera cuts. Leave uncertain fits unknown. Goalkeepers remain unknown in the current implementation; their assignment was deferred until Feature #04, which is now authorized. No training or new dataset is used.
-
-## Assisted team initialization
-
-When a user supplies labeled player-crop examples for both teams, use an offline local SigLIP vision model and per-track embedding aggregation. The examples define team labels for that video; the automatic LAB mode remains separately available because automatic cluster numbers cannot be safely mapped to user-defined team labels without evidence. Low-similarity and low-margin predictions remain unknown. Goalkeeper affiliation remains unimplemented; Feature #04 is now authorized. This is a baseline subject to tracking errors and uncalibrated confidence thresholds.
-
-## Feature #04: local evaluation of pitch mapping
-
-Use the official Roboflow v9 pose checkpoint with the existing Ultralytics environment and a per-frame OpenCV homography. Fit in image space to express residuals in pixels. Require current evidence on every frame and reset history at cuts. Use configurable metric field geometry and distinguish interpolation from bounded extrapolation and unavailable points. Preserve the existing detector, tracker, team classifier and default runner behavior. Keep goalkeeper affiliation unknown until there is reliable evidence linking the defending end to a team. Restrict the checkpoint to local evaluation pending clarification of the exact artifact license. See [calibration setup and assumptions](CALIBRATION.md).
+The initial LAB baseline used torso color and deterministic two-means on smoothed per-track samples. Its team IDs could change at cuts. The experimental assisted SigLIP baseline used labeled player crops to define team identities. The current automatic SigLIP pipeline fits clip-wide prototypes using UMAP and K-means. Uncertain players and goalkeepers remain Unknown. [Tracking and team classification](TRACKING.md#automatic-team-classification)

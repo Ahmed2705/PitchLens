@@ -1,9 +1,16 @@
-from collections import Counter, defaultdict
 from io import BytesIO
+import json
+from pathlib import Path
+import tempfile
 import unittest
 from zipfile import ZipFile
 
-from scripts.audit_foundation_datasets import archive_members, soccer_annotations, source_keys, yolo_annotations
+import cv2
+import numpy as np
+
+from scripts.audit_foundation_datasets import (
+    ARCHIVES, NAMES, archive_members, audit_archive, pair_inventory, source_keys, yolo_annotations,
+)
 
 
 class ArchiveTests(unittest.TestCase):
@@ -39,24 +46,42 @@ class AnnotationTests(unittest.TestCase):
         self.assertEqual(source_keys("42ba34_3_5_png_jpg.rf.123"), ("42ba34_3_5", "42ba34_3", "42ba34"))
         self.assertEqual(source_keys("Match2_720p_frame0020_png"), ("Match2_720p_frame0020", "Match2_720p", "Match"))
 
-    def test_box_and_pose_visibility_are_checked(self):
-        stats = {"ball_sizes_at_640": [], "visible_per_row": [], "visibility_by_index": defaultdict(Counter)}
+    def test_box_geometry_and_finite_coordinates_are_checked(self):
+        stats = {"ball_sizes_at_640": []}
         objects, issues = yolo_annotations(
             "0 .5 .5 .006 .007\n0 .005 .5 .02 .02\n0 nan .5 .02 .02",
-            ["soccer ball"], False, 640, 640, stats,
+            ["soccer ball"], 640, 640, stats,
         )
         self.assertEqual([obj[:2] for obj in objects], [("ball", "box"), ("ball", "box")])
         self.assertEqual(issues, {"box_over_1px": 1, "invalid_class_or_nonfinite": 1})
-        pose = "0 .5 .5 1 1 .25 .5 0 .5 .5 2 " + "0 0 0 " * 30
-        _, issues = yolo_annotations(pose, ["pitch"], True, 960, 960, stats)
-        self.assertEqual(issues, {"unlabeled_point_with_coordinates": 1})
-        self.assertEqual(stats["visible_per_row"], [1])
+        self.assertEqual(len(stats["ball_sizes_at_640"]), 2)
 
-    def test_polyline_problem_counts(self):
-        _, issues = soccer_annotations('{"Middle line":[{"x":1.1,"y":0}],'
-                                      '"Side line left":[{"x":0,"y":0},{"x":0,"y":0}]}')
-        self.assertEqual(issues, {"fewer_than_two_points": 1, "repeated_polyline_point": 1,
-                                  "polyline_point_outside_image": 1})
+    def test_all_detection_archives_keep_box_and_cross_split_audits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            archive_path = output / "detection.zip"
+            ok, image = cv2.imencode(".png", np.zeros((24, 32, 3), np.uint8))
+            self.assertTrue(ok)
+            with ZipFile(archive_path, "w") as archive:
+                archive.writestr("data.yaml", "names: [player]\n")
+                for split in ("train", "valid"):
+                    archive.writestr(f"{split}/images/Match_720p_frame0001.png", image.tobytes())
+                    archive.writestr(f"{split}/labels/Match_720p_frame0001.txt", "0 .5 .5 .25 .25\n")
+            records = {name: audit_archive(archive_path, name, output) for name in ARCHIVES}
+            self.assertEqual(tuple(records), (
+                "football-players-detection-v10", "football-object-detection-v1",
+                "wrkplace-football-detection", "ifap-football-objects",
+                "football-player-referee-goalkeeper",
+            ))
+            self.assertEqual(NAMES, list(records))
+            for record in records.values():
+                self.assertEqual(record["archive"]["crc"], "passed")
+                self.assertEqual(record["counts"]["valid"], {"player (box)": 1})
+                self.assertTrue(all(row["sha256"] and row["pixel_sha256"] for row in record["rows"]))
+            pair_inventory(records, output)
+            pairs = json.loads((output / "overlap.json").read_text(encoding="utf-8"))["pairs"]
+            for name in records:
+                self.assertEqual(pairs[f"{name} | {name}"]["same_frame_key_cross_split"], 1)
 
 
 if __name__ == "__main__":

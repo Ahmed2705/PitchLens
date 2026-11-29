@@ -115,4 +115,4 @@ Use `--config`, `--storage-root`, `--siglip-snapshot`, `--people-confidence`, `-
 
 ## Development approach
 
-Historical calibration, movement, possession, pass and heatmap work remains documented for reproducibility but is outside the approved product scope. The project prioritizes accuracy, reliability and reproducibility, including documented dataset splits and experiment settings. Decisions are recorded in the [technical decision record](docs/DECISIONS.md), and the detection workflow and limitations are in [DETECTION.md](docs/DETECTION.md).
+Dataset splits, experiment settings and measured limitations are recorded in the [technical decision record](docs/DECISIONS.md) and [detection guide](docs/DETECTION.md).

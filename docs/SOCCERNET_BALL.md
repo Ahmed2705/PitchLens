@@ -28,19 +28,11 @@ PitchLens runs both models on each original BGR frame, keeping the YOLO26s perso
 
 The default people detector runs at 640 pixels. The dedicated model defaults to 960 pixels and a confidence cutoff of 0.15. To override dedicated inference, pass `--ball-config` with a JSON object such as `{"image_size": 1280, "confidence": 0.15}`. Image size must be a positive multiple of 32 and confidence must be in [0, 1]. Both models use the selected `--device`. The tracker still requires a ball confidence of 0.25, so candidates from 0.15 to below 0.25 appear only in raw diagnostics under the default tracking settings.
 
-Ultralytics reports `xyxy` in original image pixels, and the detector clips them to the original frame boundaries. On a 1920 × 1080 FCB frame 150, the dedicated model returned approximately `(907.01, 610.46, 920.90, 624.46)` at confidence 0.16585, matching the visible ball in the review image. Scores are the model’s original [0, 1] confidence values. Dual-mode JSONL adds `raw_ball_detections` with post-NMS candidates at the dedicated inference threshold. The tracker can select an observed ball, carry a prediction with null confidence, or report no ball. The possession and pass logic continues to consume the tracked provenance.
-
-The following Windows CMD example writes a new output stem. It uses the stock Ultralytics safe checkpoint loader and matches the evaluation’s CUDA, strict pitch, tracking and analytics settings.
-
-```bat
-cd /d "C:\Users\Ahmad\Desktop\Coding\PitchLens"
-set "ULTRALYTICS_SAFE_LOAD=1"
-"C:\Users\Ahmad\Desktop\Coding\PitchLens\.venv\Scripts\python.exe" "C:\Users\Ahmad\Desktop\Coding\PitchLens\scripts\track_video.py" --input "E:\PitchLensStorage\footage\FCB.mp4" --output "E:\PitchLensStorage\outputs\soccernet-ball-v1\FCB-manual-dual.mp4" --weights "C:\Users\Ahmad\Desktop\Coding\PitchLens\runs\detection-baseline-640-v2\weights\best.pt" --ball-weights "E:\PitchLensStorage\models\pretrained\yolo-sn-ball-opt.pt" --pitch-weights "E:\PitchLensStorage\models\football-pitch-detection-v9.pt" --config "C:\Users\Ahmad\Desktop\Coding\PitchLens\configs\tracking.json" --device cuda
-```
+Ultralytics reports `xyxy` in original image pixels, and the detector clips them to the original frame boundaries. On a 1920 × 1080 FCB frame 150, the dedicated model returned approximately `(907.01, 610.46, 920.90, 624.46)` at confidence 0.16585, matching the visible ball in the review image. Scores are the model’s original [0, 1] confidence values. The archived dual-mode JSONL included `raw_ball_detections` with post-NMS candidates. The tracker can select an observed ball, carry a prediction with null confidence, or report no ball.
 
 ## Verification
 
-The five focused tests and all 186 automated tests passed in the existing virtual environment. A mocked runner test passed real tracker output through possession and pass detection, confirmed a synthetic same-team pass, distinguished observed, predicted and missing balls, and verified the baseline branch and output schema. CUDA footage runs enabled Ultralytics safe loading and used the archived baseline’s settings, including automatic team classification and strict direct pitch calibration with temporal recovery disabled. The four footage hashes matched the archive, and every exported person track record, including team and movement data, matched its archived counterpart. All five generated videos decoded to the expected 1920 × 1080 frame counts. An isolated YOLO26s inference audit recovered raw boxes for FCB frames 116–187 because the archive contains selected tracks only.
+The five focused tests and all 186 automated tests passed at this checkpoint. A mocked runner test distinguished observed, predicted and missing balls. CUDA footage runs enabled Ultralytics safe loading and used the archived baseline’s detector, tracker and team classification settings. The four footage hashes and the exported person tracks matched the archive. All five generated videos decoded to the expected 1920 × 1080 frame counts. An isolated YOLO26s inference audit recovered raw boxes for FCB frames 116–187 because the archive contains selected tracks only.
 
 ### Known FCB pass
 
@@ -55,30 +47,28 @@ Frame indices are zero-based. The light-blue player releases around 139–140 an
 
 The raw columns count frames with at least one candidate. The longest travel stretch without a selected observation was 2 frames in the baseline, 12 at dedicated 960, and 2 at dedicated 1280.
 
-At frame 140 both dedicated resolutions picked up the visible ball leaving the player’s foot, while the baseline continued the prior prediction. At frame 150 the dedicated 960 raw score was about 0.166, below the tracker cutoff, and the prediction fell behind. At frame 170 dedicated 960 produced a false candidate near the assistant referee’s flag at confidence 0.32, which the tracker rejected. The baseline selected a false box well above the receiver’s foot at frames 178–179. Both dedicated resolutions avoided that false selection and kept predicting near the receiver, but neither produced any raw reception detections on frames 177–179. Neither recovered the pass.
+At frame 140 both dedicated resolutions picked up the visible ball leaving the player’s foot, while the baseline continued the prior prediction. At frame 150 the dedicated 960 raw score was about 0.166, below the tracker cutoff, and the prediction fell behind. At frame 170 dedicated 960 produced a false candidate near the assistant referee’s flag at confidence 0.32, which the tracker rejected. The baseline selected a false box well above the receiver’s foot at frames 178–179. Both dedicated resolutions avoided that false selection and kept predicting near the receiver, but neither produced any raw reception detections on frames 177–179.
 
 The 1280 comparison processed the first 210 frames at 6.43 FPS, took 53.03 ms per frame for dedicated inference, and peaked at 649 MiB allocated and 736 MiB reserved by PyTorch. Timing from this short run includes startup during the first inference and overlapped briefly with the isolated baseline inference audit.
 
 ### Four-clip comparison
 
-Each cell shows the archived general detector result followed by the new dual-960 result. Missing means no ball track was emitted. Unobserved includes predictions and missing tracks. Possession coverages are percentages of analyzed time.
+Each cell shows the archived general detector result followed by the dual-960 result. Missing means no ball track was emitted. Unobserved includes predictions and missing tracks.
 
-| Clip | Observed ball | Longest missing (frames) | Longest unobserved (frames) | Player possession | Known-team possession | Processing FPS |
-|---|---:|---:|---:|---:|---:|---:|
-| EGYPT (928 frames) | 61.31% → 52.05% | 31 → 28 | 46 → 43 | 2.05% → 1.74% | 2.05% → 1.74% | 11.56 → 8.36 |
-| MAN (809 frames) | 68.36% → 61.43% | 60 → 15 | 75 → 30 | 0.62% → 0.49% | 0.62% → 0.49% | 11.42 → 8.47 |
-| FCB (797 frames) | 49.81% → 53.95% | 31 → 54 | 46 → 69 | 7.68% → 2.76% | 1.26% → 0.25% | 10.68 → 8.11 |
-| LIV (727 frames) | 55.16% → 76.62% | 149 → 16 | 153 → 31 | 3.29% → 4.40% | 3.29% → 4.40% | 11.29 → 8.44 |
+| Clip | Observed ball | Longest missing (frames) | Longest unobserved (frames) | Processing FPS |
+|---|---:|---:|---:|---:|
+| EGYPT (928 frames) | 61.31% → 52.05% | 31 → 28 | 46 → 43 | 11.56 → 8.36 |
+| MAN (809 frames) | 68.36% → 61.43% | 60 → 15 | 75 → 30 | 11.42 → 8.47 |
+| FCB (797 frames) | 49.81% → 53.95% | 31 → 54 | 46 → 69 | 10.68 → 8.11 |
+| LIV (727 frames) | 55.16% → 76.62% | 149 → 16 | 153 → 31 | 11.29 → 8.44 |
 
-Likely successful passes, possible turnovers and unclassified transfers were each zero for all four clips in both modes. Dedicated 960 inference took 30.3–30.8 ms per frame. End-to-end throughput fell about 24–28%. The peak PyTorch CUDA allocator readings at 960 were about 555 MiB allocated and 620 MiB reserved for the pipeline. These figures exclude other GPU allocations, and the archive did not report comparable memory readings.
+Dedicated 960 inference took 30.3–30.8 ms per frame. End-to-end throughput fell about 24–28%. The peak PyTorch CUDA allocator readings at 960 were about 555 MiB allocated and 620 MiB reserved for the pipeline. These figures exclude other GPU allocations, and the archive did not report comparable memory readings.
 
-In the EGYPT dribble sample, both models observed the ball at frame 590. At frame 565 the dedicated tracker could only predict it. In MAN, the dedicated model picked up the visibly airborne ball at frame 301 during a baseline tracking gap. At frame 331 it produced two low-confidence distractor candidates alongside the selected candidate. At frame 340 the 0.29 raw candidate near the striped player was away from the ball near the blue player and was rejected by the track gate. In LIV frame 365, the baseline selected a spot on the dark-shirted player away from the visible ball, while the dedicated model selected the ball. At frame 390 the dedicated raw score was about 0.19, leaving only a prediction. The samples and coverage figures do not establish precision, recall or real-world possession accuracy.
-
-The first evaluation supported keeping dual-model mode optional. The FCB pass was still missed, FCB possession coverage fell, and the extra inference reduced throughput.
+In the EGYPT dribble sample, both models observed the ball at frame 590. At frame 565 the dedicated tracker could only predict it. In MAN, the dedicated model picked up the visibly airborne ball at frame 301 during a baseline tracking gap. At frame 331 it produced two low-confidence distractor candidates alongside the selected candidate. At frame 340 the 0.29 raw candidate near the striped player was away from the ball near the blue player and was rejected by the track gate. In LIV frame 365, the baseline selected a spot on the dark-shirted player away from the visible ball, while the dedicated model selected the ball. At frame 390 the dedicated raw score was about 0.19, leaving only a prediction. Estimating precision and recall requires independently labeled observations.
 
 ## Passing-clip evaluation
 
-The four new 1080p short clips were evaluated at about 60 source FPS with pitch calibration disabled. Configuration A used YOLO26s for all classes. Configuration B used SoccerNet-v3D for the ball and YOLO26s for people. Both models ran at 960 pixels, with a 0.25 tracker confidence cutoff. SoccerNet also retained raw candidates down to 0.15 for diagnosis. Exported person tracks and team labels matched in all four paired runs.
+The four new 1080p short clips were evaluated at about 60 source FPS. Configuration A used YOLO26s for all classes. Configuration B used SoccerNet-v3D for the ball and YOLO26s for people. Both models ran at 960 pixels, with a 0.25 tracker confidence cutoff. SoccerNet also retained raw candidates down to 0.15 for diagnosis. Exported person tracks and team labels matched in all four paired runs.
 
 | Clip | Frames | Observed ball A | Observed ball B | Longest unobserved gap A → B (frames) |
 | --- | ---: | ---: | ---: | ---: |
@@ -91,8 +81,6 @@ The four new 1080p short clips were evaluated at about 60 source FPS with pitch 
 Frames without a ball track fell from 655 to 54, and processing throughput fell from 16.20 to 11.28 FPS. The developer's review of the output videos found that B tracked the ball significantly better. Manual diagnostics also found one frame in every short clip where B selected the visible ball while A selected a different location. B still produced false candidates, sometimes causing ambiguity. Observed coverage counts selected detector observations and does not measure precision or recall.
 
 Only B ran on the 130.1-second long validation clip. It observed the ball in 5,951 of 7,806 frames (**76.2%**), predicted it in 1,443 and had no ball track in 412. Usable observations covered 76.0%. The longest gap without an observation was 106 frames (1.77 s). Processing ran at 11.34 FPS.
-
-Recommend SoccerNet-v3D as the production ball detector pending final developer approval. YOLO26s remains the default and continues to handle person detections in both modes. [Pass detection](PASSES.md#passing-clip-review) and [possession](POSSESSION.md#passing-clip-review) remain unreliable.
 
 The saved evidence is under `E:\PitchLensStorage\outputs\pass-evaluation-v2`. See `comparison-metrics.json`, `long-metrics.json`, `long-configuration-selection-reviewed.json` and the manual review files in `manual/`.
 

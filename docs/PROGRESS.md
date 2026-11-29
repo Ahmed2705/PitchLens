@@ -1,6 +1,12 @@
 # Development progress
 
-The approved product scope is player, goalkeeper, referee and ball detection; people and ball tracking; automatic team classification; and Streamlit and CLI interfaces. Both interfaces use the shared engine in `src/pitchlens/video_processing.py`. Calibration, pitch mapping, movement, possession, pass and shot detection, and heatmaps remain historical experiments outside the active product scope. Preserve their records for reproducibility until the separately planned cleanup. Ground-truth tracking and team-classification accuracy remain unmeasured.
+PitchLens detects players, goalkeepers, referees and the ball, tracks people and the ball, and classifies the two teams automatically. Streamlit and the CLI use the same engine in `src/pitchlens/video_processing.py`. Ground-truth tracking and team-classification accuracy remain unmeasured.
+
+## Removal of discontinued research
+
+- Removed the calibration, pitch mapping, movement, possession and pass-detection code, their exclusive helpers, evaluation scripts, tests and detailed documentation. The active detection, tracking, team classification and shared video-processing code was unchanged. BoT-SORT still uses sparse optical flow, and camera cuts still reset tracking state.
+- The Foundation Reliability audit retains all five detection registrations and their integrity and leakage checks. The two calibration-only registrations were removed. The GSR safeguard still reads their archived fingerprints, and external datasets, footage and model artifacts were left in place.
+- The virtual environment discovered 138 tests. Of those, 137 passed, zero failed and one CUDA resume smoke test was skipped by hiding CUDA for that run to avoid trainer setup. Compilation, all ten application imports, both detection candidate entry points, `pip check`, repository searches and `git diff --check` passed. The audit regression used a synthetic ZIP, and the existing application tests covered tracking, team assignment and shared exports.
 
 ## Single tracking CLI and BoT-SORT backend
 
@@ -54,11 +60,6 @@ The approved product scope is player, goalkeeper, referee and ball detection; pe
 - Selecting `FCB.mp4` from the sample menu reproduced the counts. A control rerun retained the result, and clearing the source cleaned up its outputs. The requested regression modules passed 53 tests, the dashboard passed six targeted tests, and the existing CLI wrote its video and sidecars in a CUDA smoke run.
 - The app is intended for offline analysis of short clips. Codec support depends on the decoder, and export timing uses the nominal source frame rate.
 
-## Ball possession improvement
-
-- Possession uses the player's normalized lower box and consecutive player-relative ball movement. A brief hold lets the same owner resume after a supported observation returns. Ambiguous, missing or predicted evidence remains unknown and earns no time. Pass detection retains its contact geometry.
-- All 213 tests passed. The `passes2.mp4` smoke test exported all 762 frames with unchanged tracking and team records. Player possession was confirmed for 2.667 s, and known-team coverage was 20.64%. In eight visually reviewed situations, five likely owners were correct, zero were incorrect and three were unknown. [Algorithm, statistics and evidence](POSSESSION.md#possession-upgrade-verification)
-
 ## Automatic team classification upgrade
 
 - This upgrade introduced SigLIP embeddings with UMAP and two-cluster K-means. Track assignments use fixed clip-wide Team A and Team B identities and allow unknowns. The earlier LAB classifier was still selectable at this milestone. [Model and usage](TRACKING.md#automatic-team-classification)
@@ -73,7 +74,7 @@ The approved product scope is player, goalkeeper, referee and ball detection; pe
 
 - Candidate V2 became the default people detector at 640 pixels and 0.25 output confidence. SoccerNet-v3D became the default ball detector at 960 pixels and 0.15 confidence. Both local checkpoint hashes matched the recorded values. ByteTrack used a 0.10 candidate floor in this integration, and ball tracker admission remained 0.25. [Configuration, paths and hashes](DETECTION.md#default-video-detection)
 - All 200 automated tests passed. On `passes2.mp4`, the default run processed all 762 frames at 10.25 processing FPS with PyTorch peaks of 282.84 MiB allocated and 316 MiB reserved. The annotated MP4 decoded fully and all four class IDs appeared in tracking output. All 609 observed ball tracks matched dedicated ball detections, and 335 tracked people records used sub-0.25 detections. [Smoke-test evidence](DETECTION.md#integration-verification)
-- Candidate V2 was selected for its player results on Crystal Palace–Arsenal and IFAP. Goalkeeper and referee recall on IFAP remain 18.8% and 28.8%, respectively, at confidence 0.25. The integration check verifies downstream compatibility on this clip. Analytics accuracy remains outside the evidence.
+- Candidate V2 was selected for its player results on Crystal Palace–Arsenal and IFAP. Goalkeeper and referee recall on IFAP remain 18.8% and 28.8%, respectively, at confidence 0.25. The integration check verifies tracking compatibility on this clip.
 
 ## SoccerNet GSR 2025 player-detection data
 
@@ -82,43 +83,15 @@ The approved product scope is player, goalkeeper, referee and ball detection; pe
 
 ## Foundation Reliability dataset audit
 
-- Audited five detection exports and two calibration exports. All seven archive CRC checks passed. The five newly supplied archives were extracted to the approved external storage folders and their files were verified against the ZIP entries.
-- The seven ZIPs used 926,862,224 bytes. At the time, this left 1,573,137,776 bytes under the original 2,500,000,000-byte cap. The cap excludes pretrained weights.
-- The published object detection splits share source groups. The Football Player Referee and Goalkeeper export also shares 261 source frame IDs with Football Players Detection v10. Roboflow field v18 was used for calibration diagnostics. SoccerNet Calibration 2023 validation is reserved for evaluation.
+- Audited five detection exports. Their archive CRC checks passed, and the newly extracted files were verified against their ZIP entries.
+- The original audit recorded 926,862,224 bytes across seven ZIPs. That historical total remains in the cumulative download ledger, including the two archives outside the current audit.
+- The published object detection splits share source groups. The Football Player Referee and Goalkeeper export also shares 261 source frame IDs with Football Players Detection v10. SoccerNet Calibration 2023 validation remains isolated from training and model selection.
 - Detailed audit reports, per-image evidence and reproducible checks are in `E:\PitchLensStorage\outputs\dataset-audit-v1`. Detection Candidate v2 passed the annotation gate, trained through epoch 40 and reached 78.90% mAP50 and 50.82% mAP50–95 on corrected development validation at 960 pixels. Production and the reserved evaluations remain unchanged pending architectural review. [Candidate v1](DETECTION_CANDIDATE_V1.md) · [Candidate v2](DETECTION_CANDIDATE_V2.md)
-
-## Feature #04: camera calibration and 2D pitch mapping
-
-- Implemented and verified an opt-in local evaluation baseline for dynamic metric pitch mapping with a top-down minimap and frame-level diagnostics. The official pose checkpoint was benchmarked on both clips before integration. Its exact license terms remain unresolved, so its use is restricted to local evaluation.
-- End-to-end CUDA runs accepted 591 of 928 desktop frames and 49 of 390 U19 frames. Absolute mapping accuracy is unmeasured and U19 coverage is low. Goalkeeper affiliation remains unknown. See the [calibration guide](CALIBRATION.md#local-evaluation) for metrics, assumptions, and artifact locations.
-- The complete suite passed 59 tests after resolving six independent GPT-6.2 Sol review findings covering degeneracy, checkpoint snapshot verification, clipped landmarks and contacts, numerical bounds, and annotation layering.
-- Corrected four penalty-arc intersections. With shared frozen v9 predictions, accepted fits rose from 125 to 175 of 317 in Roboflow v18, from 591 to 829 of 928 on desktop, and from 49 to 162 of 390 decoded U19 frames. Visually incorrect fits still passed, including newly accepted frames. The SoccerNet planar evaluation is ready against the verified local archive and awaits architectural review. [Reliability findings and protocol](CALIBRATION.md#template-reliability-comparison)
-- Added stricter inlier-support checks and straight paint validation. All three documented desktop failures now return unavailable. The corrected-template comparison found lower independent landmark projection error among retained Roboflow fits, with sharply reduced coverage and substantial remaining error. This closes the focused development cycle. SoccerNet remains sealed pending separate approval. [Validation results](CALIBRATION.md#landmark-support-and-paint-validation)
-- Implemented opt-in temporal recovery from the last directly validated same-shot calibration. Frozen-prediction replay preserved all direct fits and recovered 101 additional desktop frames (143/928 to 244/928) and 40 U19 frames (47/390 to 87/390). No recovery crossed a detected cut. Desktop frames 505, 540 and 623 stayed unavailable.
-- Sampled overlays still showed visibly misplaced pitch markings. The full suite passed 133 tests, and CUDA smoke runs verified the tracking and evaluator entry points. [Temporal recovery method, measurements and limitations](CALIBRATION.md#temporal-recovery-review)
-- Previously approved with limitations for the MVP. Camera calibration and calibration-dependent features remain under scope review. Strict direct calibration remains the default, with 15.4% desktop and 12.1% U19 frame coverage. Temporal recovery remains experimental and opt-in. Recovered coordinates are excluded from speed, distance and heatmaps, and missing coordinates remain unavailable. Independent projection ground truth is unavailable.
-
-## Feature #05: player speed and observed distance
-
-- Implemented movement estimates for observed player and goalkeeper tracks using valid metre coordinates from strict direct calibration and source video timing. Track totals are scoped by camera shot, class and ID. Gaps and outliers reset the speed window and add no distance. Player-level coverage measures accepted duration over consecutive observed tracking duration. [Methods, configuration and outputs](MOVEMENT.md)
-- All 148 tests passed. The full 928-frame desktop CUDA run yielded accepted movement for 21 of 189 tracks, including one goalkeeper. The audit matched all 185 accepted and 43 rejected segments, with 3.08 of 220.08 observed tracking seconds measured (1.40% aggregate coverage). Experimental temporal frames and the detected cut added no distance. A 96-frame strict smoke run agreed with the full run on all shared movement and tracker outputs.
-- Previously approved with limitations for the MVP. Movement is under scope review with camera calibration. Observed distance covers eligible intervals only and cannot represent full-match distance. Real-world speed and distance accuracy remain unverified. [Verification results and limitations](MOVEMENT.md#verification)
-
-## Feature #06: ball possession
-
-- Implemented provisional player and team possession estimates in the video runner using observed ball boxes, nearby player or goalkeeper tracks, and 0.1 s of consistent evidence. The runner reports unknown ownership, time coverage and per-track episodes without requiring pitch calibration. [Method and output](POSSESSION.md)
-- All 163 automated tests passed. The 10-second synthetic case produced 75% and 25% known-team shares at 80% coverage. CUDA runs analyzed 928 desktop and 390 U19 frames with pitch mapping disabled. Desktop covered 2.05% of analyzed time and credited 0.317 s across five episodes and three confirmed tracks. U19 confirmed no possession and exported null team shares.
-- In the later passing evaluation, the best SoccerNet short clip covered 12.36% and the long clip covered 14.65% for players and 14.44% for known teams. Possession remains unreliable. Player tracking fragmentation and incorrect possession attribution remain major problems, and frame-level accuracy is unmeasured. [Passing-clip review](POSSESSION.md#passing-clip-review)
-
-## Feature #07: automatic pass detection
-
-- Integrated a calibration-independent transfer detector. It uses supported contact, observed ball separation and travel, and supported reception. The runner reports likely same-team passes, possible opponent turnovers and unclassified transfers, with shot-scoped identities and team totals. [Method and output](PASSES.md)
-- All 181 tests passed at the initial implementation checkpoint. The later manual review verified 12 short-clip passes. YOLO26s alone emitted none and the SoccerNet configuration emitted one with the wrong passer. On the long clip, SoccerNet correctly identified one of six manually verified player pairs and emitted a false possible turnover. Pass detection remains unreliable. [Passing-clip review](PASSES.md#passing-clip-review)
 
 ## SoccerNet-v3D dedicated ball detector
 
 - The original evaluation added opt-in dual-model CUDA inference using SoccerNet-v3D YOLO11l for the ball and the original PitchLens YOLO26s for people. The official checkpoint loaded using Ultralytics safe loading, and all 186 automated tests passed at that stage.
-- The earlier four-clip evaluation showed mixed ball coverage and zero transfers. On four new paired short passing clips, SoccerNet improved observed ball coverage and continuity in every clip. Pooled coverage rose from 40.7% to 83.7%. SoccerNet reached 76.2% observed coverage on the long validation clip. The developer's video review also found better ball tracking. [Passing-clip evaluation](SOCCERNET_BALL.md#passing-clip-evaluation)
+- The earlier four-clip evaluation showed mixed ball coverage. On four new paired short passing clips, SoccerNet improved observed ball coverage and continuity in every clip. Pooled coverage rose from 40.7% to 83.7%. SoccerNet reached 76.2% observed coverage on the long validation clip. The developer's video review also found better ball tracking. [Passing-clip evaluation](SOCCERNET_BALL.md#passing-clip-evaluation)
 
 ## Initial video check
 
@@ -130,7 +103,7 @@ The approved product scope is player, goalkeeper, referee and ball detection; pe
 
 - The project owner authorized autonomous execution of the complete detection feature, including compatible free dependencies, dataset preparation, local training, testing, documentation, and verified milestone commits and pushes.
 - Work stays within the approved scope and $0 budget. The current cumulative dataset download limit is 4.5 GB excluding pretrained model weights. External data paths remain configurable. Raw datasets, model weights and generated experiments remain outside Git.
-- The detection baseline is implemented and evaluated on frames, with material accuracy and dataset limitations documented below. Tracking and team classification were subsequently authorized; Feature #04 camera calibration and 2D pitch mapping is now authorized.
+- The detection baseline is implemented and evaluated on frames, with material accuracy and dataset limitations documented below. Tracking and team classification were subsequently authorized.
 
 ## Completed setup
 
@@ -211,24 +184,7 @@ The two manually downloaded YOLO26 exports in Windows Downloads total 136,835,95
 1. **Detection:** Implemented with frame evaluation and integrated video inference. Aggregate provisional targets and video-level accuracy remain unmet or unverified; see [detection evaluation](DETECTION.md).
 2. **Tracking:** Player and ball tracking, cut resets, CLI integration, and dashboard association are implemented. Identity accuracy and annotated ground-truth evaluation remain outstanding; see [tracking](TRACKING.md).
 3. **Team classification:** Automatic SigLIP/UMAP/K-means uses clip-wide prototypes and BoT-SORT outfield IDs in the shared engine. The visual checks cover small samples, and general accuracy is unmeasured. Goalkeeper team assignment remains unknown.
-4. **Camera calibration and 2D pitch mapping:** Implemented as an opt-in local evaluation path. Strict direct coverage is low, absolute mapping accuracy is unmeasured, and temporal recovery remains experimental; see [calibration](CALIBRATION.md).
-5. **Player speed and distance:** Implemented using eligible direct pitch coordinates. Coverage is low and real-world accuracy is unverified; see [movement](MOVEMENT.md).
-6. **Ball possession:** Implemented with temporal contact and duration accounting. Reviewed examples are limited and real-world accuracy remains unverified; see [possession](POSSESSION.md).
-7. **Automatic pass detection:** Contact-based detection is integrated. It still misses known passes, and usefulness beyond the reviewed clips is unverified; see [pass detection](PASSES.md).
-8. **Automatic shot detection:** Not implemented.
-9. **Player and team heatmaps:** Not implemented.
-10. **Interactive analytics dashboard:** The local Streamlit detection dashboard is implemented with team labels, detection charts, CSV export, and annotated MP4 export. Broader match analytics remain out of scope for this dashboard; see [launch and configuration](../README.md#local-detection-dashboard).
-
-## Optional future features
-
-- Pitch control analysis
-- Expected goals (xG)
-- Defensive weakness detection
-- Automatic formation recognition
-- Intelligent pass recommendation
-- Jersey number recognition
-
-Optional features require completion, integration, and testing of the core scope, followed by explicit feature approval and separate implementation authorization.
+4. **Interfaces:** The Streamlit dashboard and CLI both run the shared processing engine and export tracking results. [Launch and configuration](../README.md#local-detection-dashboard)
 
 ## Feature #02: tracking verification
 
@@ -238,7 +194,7 @@ Optional features require completion, integration, and testing of the core scope
 
 - The requested Codex independent review reported GPT-6.2 Sol and identified seven valid issues: output reservation, low-confidence confirmation, ball reacquisition and velocity reset, initialization order, odd-sized output and box clipping. These were addressed; the video workflow rejects odd dimensions. Spot checks of the unlabelled U19 output showed apparent ID churn in crowded play, which remains a quality limitation.
 
-- The Feature #02 and #04 hard-cut reliability update uses appearance change and motion alignment to detect shot boundaries. It resets tracker, per-track team and calibration history at the incoming frame, with disjoint numeric track ID ranges across shots. Foundation replay found all four reviewed cuts and flagged none of 197 reviewed non-cut boundaries. The full EGYPT replay matched the archived output through frame 924 and removed three stale ball extrapolations after the cut. The reserved LIV interval remained sealed. [Method and verification](TRACKING.md#hard-camera-cuts)
+- The hard-cut reliability update uses appearance change and motion alignment to detect shot boundaries. It resets tracker state and per-track team evidence at the incoming frame, with disjoint numeric track ID ranges across shots. Foundation replay found all four reviewed cuts and flagged none of 197 reviewed non-cut boundaries. The full EGYPT replay matched the archived tracking output through frame 924 and removed three stale ball extrapolations after the cut. The reserved LIV interval remained sealed. [Method and verification](TRACKING.md#hard-camera-cuts)
 
 ## Feature #03: experimental team classification baseline (historical)
 
@@ -254,17 +210,6 @@ A preliminary manual sample used frame 0 as initialization and frames 48 and 96 
 The historical runner used selected crop references and offline SigLIP embeddings. Goalkeepers remained unknown. The final assisted runs processed 390 U19 and 928 desktop frames. U19 assigned 1,193 of 3,362 player observations; desktop assigned 8,244 of 13,175. There were zero label changes across 1,000 and 8,097 consecutive same-ID pairs respectively where both labels were non-null. These counts are not accuracy or identity-switch measurements. On a small manually reviewed selection from frames 48 and 96, U19 assigned 8 of 14 and classified 7 assigned crops correctly; desktop assigned and correctly classified 22 of 25. Initialization crops were from frame 0, but many evaluation crops show the same tracked players, so independence and generalization are limited. Reference crops, outputs and model weights are excluded from Git. No model was trained.
 
 Automatic LAB reruns processed both complete videos after review fixes. U19 assigned 0/3,362 player observations, with no assigned pairs to assess. Desktop assigned 12,200/13,175; 2 of 11,914 consecutive assigned same-ID pairs changed labels. On the small selected evaluation, the U19 automatic mode assigned 0/14, and desktop assigned and correctly classified 24/25 after mapping cluster numbers to team labels from frame 0. Coverage and label changes are not accuracy; a stable wrong label or tracker ID switch is not captured. The U19 result requires assisted mode rather than implying automatic reliability.
-
-## Automatic pass detection integration
-
-- Pass events use confirmed temporal possession and observed ball travel. Bounded tracking gaps can preserve a flight without substituting identities. Completed passes, interceptions and unclassified transfers have separate outcomes and counters. The existing analytics fields remain available.
-- All 219 automated tests passed. The production CUDA run processed and decoded all 762 frames of `passes2.mp4`. Tracking, team and possession records matched the archived run on every frame. Known-team possession coverage stayed at 20.64%.
-- Manual review found one correctly attributed completed pass, two missed visible passes, zero incorrect events and zero unclassified events. The prior production run emitted zero events for this clip. Practical reliability remained unverified beyond this small sample. [Baseline evaluation files](PASSES.md#possession-backed-production-integration-verification)
-
-## Contact-based pass detection
-
-- Added temporal contact evidence, gap-bounded trajectory recovery and one-touch reception handling. Matching possession still supports an endpoint. Pitch projections are used when valid, with a player-relative image fallback. Existing event fields and the possession-backed mode remain available.
-- All 228 automated tests passed. A replay of identical production records recovered one additional visually verified pass on the 7,806-frame long clip and retained both previously correct detections across that clip and `passes2.mp4`. Every emitted event was visually reviewed. Nine known passes in the reviewed windows remain missed. [Method, limitations, and replay results](PASSES.md#contact-based-verification)
 
 ## SoccerNet GSR 2025 v2 expansion
 

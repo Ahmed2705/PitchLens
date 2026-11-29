@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pitchlens"
 version = "0.1.0"
-description = "AI-powered football tracking and match analysis from match footage."
+description = "AI-powered football detection and tracking from match footage."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
