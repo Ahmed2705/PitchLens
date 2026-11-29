@@ -27,6 +27,7 @@ htmlcov/
 .ipynb_checkpoints/
 
 # Local logs and temporary files
+/.playwright-cli/
 *.log
 *.tmp
 *.temp

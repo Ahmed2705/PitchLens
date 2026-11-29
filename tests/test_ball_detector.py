@@ -1,9 +1,10 @@
 """Ball checkpoint and tracking-runner contracts without pretrained weights."""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -249,9 +250,10 @@ class SharedCliTests(unittest.TestCase):
                 Detection((68., 2., 86., 58.), 2, .9),
             ])
             ball = StubDetector([Detection((45., 38., 51., 44.), 3, .8)])
-            args = ['track_video.py', '--input', str(source), '--output', str(output),
+            args = ['track_video.py', '--input', str(Path('~') / source.name), '--output', str(output),
                     '--siglip-snapshot', str(root / 'missing-siglip'), '--device', 'cpu']
-            with (patch('sys.argv', args),
+            with (patch.dict(os.environ, {'HOME': str(root), 'USERPROFILE': str(root)}),
+                  patch('sys.argv', args),
                   patch.object(track_video, 'load_video_detectors', return_value=(people, ball)) as load,
                   redirect_stdout(StringIO()), self.assertLogs(level='WARNING')):
                 track_video.main()
@@ -264,8 +266,47 @@ class SharedCliTests(unittest.TestCase):
             self.assertEqual(load.call_args.kwargs['candidate_confidence'], .1)
             summary = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
             self.assertEqual(summary['frames'], 2)
+            self.assertEqual(summary['input'], str(source.resolve()))
+            self.assertEqual(summary['team'], {
+                'configuration': {
+                    'method': 'siglip_umap_kmeans',
+                    'siglip_snapshot': str((root / 'missing-siglip').resolve()),
+                },
+                'outcome': {
+                    'status': 'setup_failed',
+                    'sample_count': 0,
+                    'cluster_sizes': [],
+                    'warning': summary['team_warning'],
+                },
+            })
             self.assertEqual(summary['people_tracker'], {
                 'backend': 'BOTSORT', 'gmc_method': 'sparseOptFlow', 'with_reid': False,
             })
             self.assertTrue(output.with_suffix('.csv').is_file())
             self.assertTrue(output.with_suffix('.jsonl').is_file())
+
+    def test_shared_cli_rejects_bad_input_and_frame_limit_before_output_creation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            valid_source = root / 'input.mp4'
+            with opencv_mp4_writer(valid_source, VideoInfo(10., 96, 64, 2)) as writer:
+                for intensity in (20, 40):
+                    writer.write(np.full((64, 96, 3), intensity, dtype=np.uint8))
+
+            cases = (
+                (root / 'missing.mp4', None, 'missing-input.mp4'),
+                (valid_source, '0', 'zero-frames.mp4'),
+            )
+            for input_path, max_frames, output_name in cases:
+                with self.subTest(input=input_path.name, max_frames=max_frames):
+                    output = root / output_name
+                    args = ['track_video.py', '--input', str(input_path), '--output', str(output)]
+                    if max_frames is not None:
+                        args.extend(('--max-frames', max_frames))
+                    with (patch('sys.argv', args),
+                          patch.object(track_video, 'load_video_detectors') as load,
+                          redirect_stderr(StringIO()), self.assertRaises(SystemExit) as raised):
+                        track_video.main()
+                    self.assertEqual(raised.exception.code, 2)
+                    self.assertFalse(output.exists())
+                    load.assert_not_called()

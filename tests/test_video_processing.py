@@ -12,9 +12,9 @@ import numpy as np
 
 from pitchlens.automatic_team import AutomaticTeamClassifier, AutomaticTeamConfig
 from pitchlens.detector import Detection
-from pitchlens.tracking import TrackingConfig
+from pitchlens.tracking import FrameTracks, Track, TrackingConfig
 from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer
-from pitchlens.video_processing import CSV_FIELDS, process_video
+from pitchlens.video_processing import CSV_FIELDS, _draw_tracks, _track_rows, process_video
 
 
 class SequenceDetector:
@@ -126,6 +126,54 @@ class VideoProcessingTests(unittest.TestCase):
             self.assertEqual(int(capture.get(cv2.CAP_PROP_FRAME_COUNT)), 5)
         finally:
             capture.release()
+
+    def test_csv_observation_rows_keep_detector_boxes_and_confidence(self):
+        detector = Detection((10., 10., 30., 50.), 0, .92)
+        tracked = FrameTracks(0, 0, False, (Track((11., 12., 32., 52.), 0, 7, .88, True),), ())
+        tracker = Mock(detection_indices={(0, 7): 0}, ball_detection_index=None)
+        row = _track_rows(0, 0., tracked, [detector], tracker, [None], .25, .15, 'botsort')[0]
+        self.assertEqual(row[5], .92)
+        self.assertEqual(row[6:10], detector.xyxy)
+        self.assertEqual(row[10], 7)
+
+    def test_low_confidence_person_tracks_stay_hidden_from_video_overlay(self):
+        frame = np.zeros((100, 120, 3), dtype=np.uint8)
+        tracked = FrameTracks(0, 0, False, (
+            Track((5., 5., 25., 60.), 0, 1, .20, True),
+            Track((35., 5., 55., 60.), 0, 2, .90, True),
+            Track((70., 40., 78., 48.), 3, None, .30, True),
+        ), ())
+        with patch('pitchlens.video_processing.cv2.rectangle') as rectangle:
+            _draw_tracks(frame, tracked, [None, None, None], .25)
+        self.assertEqual(rectangle.call_count, 2)
+
+    def test_ball_tracking_segment_count_includes_same_frame_reacquisition(self):
+        self.write_video([np.full((120, 180, 3), 35, dtype=np.uint8) for _ in range(4)])
+        ball = SequenceDetector([
+            [Detection((20., 70., 28., 78.), 3, .8)], [], [],
+            [Detection((130., 70., 138., 78.), 3, .8)],
+        ])
+        summary, _, _, _ = self.process(SequenceDetector([[]] * 4), ball, 'reacquire')
+        self.assertEqual(summary.ball_observed_frames, 2)
+        self.assertEqual(summary.ball_predicted_frames, 2)
+        self.assertEqual(summary.ball_tracking_segments, 2)
+
+    def test_team_sampling_uses_the_shared_output_candidate_floor(self):
+        self.write_video([np.zeros((120, 180, 3), dtype=np.uint8)])
+        people = SequenceDetector([[]])
+        classifier = AutomaticTeamClassifier(Mock())
+        classifier.prototypes = np.eye(2, dtype=np.float32)
+        classifier.sample_count = 16
+        classifier.cluster_sizes = (8, 8)
+        preparer = Mock(return_value=classifier)
+        config = TrackingConfig(person_low=.60, person_high=.70, person_new=.70)
+        self.process(
+            people, SequenceDetector([[]]), 'team-threshold',
+            people_confidence=.70, tracking_config=config, team_snapshot=self.root,
+            load_team_encoder=Mock(), team_preparer=preparer,
+        )
+        self.assertEqual([call[1] for call in people.calls], [.60])
+        self.assertEqual(preparer.call_args.kwargs['confidence'], .60)
 
     def test_each_video_analysis_gets_independent_tracker_state(self):
         self.write_video([np.zeros((120, 180, 3), dtype=np.uint8) for _ in range(2)])

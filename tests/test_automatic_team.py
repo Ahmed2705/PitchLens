@@ -96,15 +96,19 @@ class AutomaticTeamTests(unittest.TestCase):
                   patch('pitchlens.automatic_team.AutomaticTeamClassifier.fit', autospec=True) as fit):
                 capture.return_value.get.return_value = 1
                 capture.return_value.read.return_value = (True, self.frame)
-                first = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
-                second = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
+                first = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot,
+                                                encoder=encoder, confidence=.60)
+                second = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot,
+                                                 encoder=encoder, confidence=.60)
                 self.assertIsNot(first, second)
                 self.assertIs(first.encoder, encoder)
                 self.assertIs(second.encoder, encoder)
                 self.assertEqual(fit.call_count, 2)
+                self.assertEqual([call.kwargs['confidence'] for call in detector.detect.call_args_list], [.60, .60])
                 fit.side_effect = RuntimeError('UMAP failed')
                 with self.assertRaisesRegex(RuntimeError, 'Cannot fit SigLIP/UMAP team clusters.*UMAP failed'):
-                    prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
+                    prepare_automatic_teams(Path('clip.mp4'), detector, snapshot,
+                                            encoder=encoder, confidence=.60)
                 constructor.assert_not_called()
 
     def test_default_confirmation_retains_prototypes_across_two_cuts(self):

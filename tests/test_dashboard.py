@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
+from pitchlens.ball_detector import VideoDetectionSettings
 from pitchlens.detector import Detection
 from pitchlens.automatic_team import AutomaticTeamConfig, AutomaticTeamClassifier
 from pitchlens import video_annotation, video_processing
@@ -208,6 +209,9 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(result.charts.teams, {1: 2, 2: 1, None: 9})
         self.assertEqual(result.charts.unique_teams, {1: 2, 2: 1, None: 1})
         self.assertEqual(result.summary.detections, {'player': 12, 'goalkeeper': 3, 'referee': 3, 'ball': 3})
+        self.assertEqual(result.summary.team_sample_count, 16)
+        self.assertEqual(result.summary.team_cluster_sizes, (8, 8))
+        self.assertEqual(result.summary.team_status, 'assignment_failed')
         first_frame = [row for row in rows if row['frame_index'] == '0']
         for class_name in ('player', 'goalkeeper', 'referee'):
             self.assertTrue(all(row['track_id'] and row['tracking_provenance'] == 'botsort_observed'
@@ -237,9 +241,42 @@ class DashboardTests(unittest.TestCase):
                 self.addCleanup(result.temporary.cleanup)
                 self.verify_h264(result.annotated)
                 self.assertIn(str(error), result.team_analysis.warning)
+                self.assertEqual(result.summary.team_status, 'setup_failed')
                 self.assertEqual(result.charts.teams, {1: 0, 2: 0, None: 3})
                 with result.detections_csv.open(newline='', encoding='utf-8') as file:
                     self.assertEqual([row['team'] for row in csv.DictReader(file)], [''] * 12)
+
+    def test_cached_streamlit_candidates_do_not_exceed_output_threshold(self):
+        from app import cached_detectors
+
+        cached_detectors.clear()
+        self.addCleanup(cached_detectors.clear)
+        settings = VideoDetectionSettings(
+            'final', self.root / 'people.pt', 640, .25, self.root / 'ball.pt', None,
+        )
+        config = TrackingConfig(person_low=.60, person_high=.70, person_new=.70)
+        with patch('app.load_video_detectors', return_value=(StubDetector([]), StubDetector([]))) as load:
+            cached_detectors(settings, config)
+        self.assertEqual(load.call_args.kwargs['candidate_confidence'], .25)
+
+    def test_zero_detection_result_shows_an_accurate_empty_state(self):
+        st.cache_resource.clear()
+        self.addCleanup(st.cache_resource.clear)
+        app_path = Path(__file__).resolve().parents[1] / 'app.py'
+        people, ball = StubDetector([]), StubDetector([])
+        classifier = AutomaticTeamClassifier(Mock())
+        classifier.prototypes = np.eye(2, dtype=np.float32)
+        with (patch.dict(os.environ, {'PITCHLENS_SAMPLE_DIR': str(self.root)}),
+              patch('pitchlens.video_annotation.load_video_detectors', return_value=(people, ball)),
+              patch('pitchlens.automatic_team.load_automatic_team_encoder', return_value=Mock()),
+              patch('pitchlens.video_processing.prepare_automatic_teams', return_value=classifier)):
+            app = AppTest.from_file(str(app_path)).run()
+            app.selectbox[0].select(self.source.name).run()
+            app.button[0].click().run()
+        self.assertFalse(app.exception)
+        messages = [element.value for element in app.info]
+        self.assertTrue(any('No detections met the selected thresholds' in text for text in messages))
+        self.assertTrue(any('detection export are available' in text for text in messages))
 
     def test_cut_reconfirms_the_same_teams_in_the_export(self):
         source = self.root / 'cuts.mp4'
@@ -258,6 +295,7 @@ class DashboardTests(unittest.TestCase):
                                    team_snapshot=self.root, load_team_encoder=Mock())
         self.addCleanup(result.temporary.cleanup)
         self.assertIsNone(result.team_analysis.warning)
+        self.assertEqual(result.summary.team_status, 'completed')
         self.assertEqual(result.team_analysis.camera_cuts, 2)
         self.assertEqual(result.charts.teams, {1: 6, 2: 6, None: 72})
         self.assertEqual(encoder.call_count, 6)

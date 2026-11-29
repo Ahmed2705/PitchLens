@@ -25,7 +25,8 @@ from pitchlens.video_annotation import load_video_detectors, probe_video
 @st.cache_resource(show_spinner=False)
 def cached_detectors(settings: VideoDetectionSettings, tracking_config: TrackingConfig):
     people, ball = load_video_detectors(
-        settings, 'auto', candidate_confidence=tracking_config.person_low,
+        settings, 'auto',
+        candidate_confidence=min(tracking_config.person_low, settings.people_confidence),
     )
     if ball is None:
         raise ValueError('The final dashboard profile requires dedicated ball weights.')
@@ -243,8 +244,8 @@ def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> N
                                  'pitchlens-detections.csv', 'text/csv', on_click='ignore', width='stretch')
     downloads[1].download_button('Download annotated MP4', result.annotated.read_bytes(),
                                  'pitchlens-annotated.mp4', 'video/mp4', on_click='ignore', width='stretch')
-    if not summary.detections:
-        st.info('No detections met the selected thresholds. The annotated video and empty CSV are available.')
+    if not any(summary.detections.values()):
+        st.info('No detections met the selected thresholds. The annotated video and detection export are available.')
     render_charts(result)
 
 

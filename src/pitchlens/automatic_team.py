@@ -170,7 +170,8 @@ def load_automatic_team_encoder(snapshot: Path, device: str) -> SiglipEncoder:
 
 def prepare_automatic_teams(video: Path, detector: Detector, snapshot: Path,
                             max_frames: int | None = None, *,
-                            encoder: SiglipEncoder | None = None) -> AutomaticTeamClassifier:
+                            encoder: SiglipEncoder | None = None,
+                            confidence: float | None = None) -> AutomaticTeamClassifier:
     """Seek over the analysis range on a separate capture before the main pass."""
     if encoder is None:
         encoder = load_automatic_team_encoder(snapshot, detector.device)
@@ -194,7 +195,7 @@ def prepare_automatic_teams(video: Path, detector: Detector, snapshot: Path,
             ok, frame = capture.read()
             if not ok:
                 raise ValueError(f'Cannot decode frame {frame_index} for automatic team sampling.')
-            crops.extend(fit_crops(frame, detector.detect(frame), config))
+            crops.extend(fit_crops(frame, detector.detect(frame, confidence=confidence), config))
     finally:
         capture.release()
     try:

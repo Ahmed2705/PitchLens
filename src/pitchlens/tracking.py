@@ -151,6 +151,7 @@ class Tracker:
         self.frame_index = 0
         self.track_id_offset = 0
         self.largest_track_id = 0
+        self.ball_tracking_segments = 0
         self.previous = None
         self.shape = None
         self.detection_indices: dict[tuple[int, int], int] = {}
@@ -238,6 +239,8 @@ class Tracker:
             if viable:
                 chosen = min(viable, key=lambda item: item[1] / gate + (1 - item[0].confidence))[0]
         if chosen is not None:
+            if self.ball is None:
+                self.ball_tracking_segments += 1
             self._last_ball_candidate = chosen
             position = center(chosen)
             if self.ball is not None:

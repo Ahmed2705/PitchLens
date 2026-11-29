@@ -20,7 +20,7 @@ from pitchlens.pass_detection import PassConfig, PassDetector
 from pitchlens.possession import PossessionAnalytics, PossessionConfig
 from pitchlens.tracking import PEOPLE_TRACKERS, Tracker, TrackingConfig
 from pitchlens.team_classification import TeamClassifier, TeamConfig
-from pitchlens.video_annotation import load_video_detectors, opencv_mp4_writer
+from pitchlens.video_annotation import load_video_detectors, opencv_mp4_writer, probe_video
 from pitchlens.video_processing import process_video
 
 
@@ -402,7 +402,10 @@ def shared_main():
     parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
     parser.add_argument('--max-frames', type=int, default=None, help='Optional limit for a short smoke check')
     args = parser.parse_args()
+    args.input = args.input.expanduser().resolve()
 
+    if args.max_frames is not None and args.max_frames < 1:
+        parser.error('--max-frames must be positive')
     if args.output.suffix.lower() != '.mp4':
         parser.error('--output must be an MP4 path')
     if not args.output.parent.is_dir():
@@ -420,8 +423,15 @@ def shared_main():
     output_paths = (args.output, csv_path, jsonl_path, summary_path)
     if any(path.exists() for path in output_paths):
         raise FileExistsError('Output video or sidecar already exists')
-    if args.input.expanduser().resolve() in (path.resolve() for path in output_paths):
+    if args.input in (path.resolve() for path in output_paths):
         raise ValueError('Output paths must not overwrite the input video')
+
+    try:
+        input_info = probe_video(args.input)
+    except (OSError, ValueError) as exc:
+        parser.error(f'Cannot use input video: {exc}')
+    if input_info.width % 2 or input_info.height % 2:
+        parser.error('Input video dimensions must be even for MP4 output')
 
     detection = video_detection_settings(argparse.Namespace(
         detector_profile='final', weights=None, storage_root=args.storage_root,
@@ -479,6 +489,18 @@ def shared_main():
             'ball_confidence': ball_confidence,
         },
         outputs={'video': str(args.output), 'csv': str(csv_path), 'jsonl': str(jsonl_path)},
+        team={
+            'configuration': {
+                'method': 'siglip_umap_kmeans',
+                'siglip_snapshot': str(team_snapshot),
+            },
+            'outcome': {
+                'status': summary.team_status,
+                'sample_count': summary.team_sample_count,
+                'cluster_sizes': summary.team_cluster_sizes,
+                'warning': summary.team_warning,
+            },
+        },
     )
     with summary_path.open('x', encoding='utf-8') as file:
         json.dump(report, file, indent=2, allow_nan=False)
