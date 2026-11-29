@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from pitchlens.ball_detector import DETECTION_CONFIG, video_detection_settings
+from pitchlens.cli_outputs import OutputTransaction, validate_outputs
 from pitchlens.tracking import TrackingConfig
 from pitchlens.video_annotation import load_video_detectors, opencv_mp4_writer, probe_video
 from pitchlens.video_processing import process_video
@@ -43,10 +44,12 @@ def main():
     jsonl_path = args.output.with_suffix('.jsonl')
     summary_path = args.output.with_suffix('.json')
     output_paths = (args.output, csv_path, jsonl_path, summary_path)
-    if any(path.exists() for path in output_paths):
-        raise FileExistsError('Output video or sidecar already exists')
     if args.input in (path.resolve() for path in output_paths):
         raise ValueError('Output paths must not overwrite the input video')
+    transaction = OutputTransaction(output_paths)
+    if (recovered := transaction.recover()) is not None:
+        print(json.dumps(recovered, indent=2, allow_nan=False))
+        return
 
     try:
         input_info = probe_video(args.input)
@@ -80,56 +83,57 @@ def main():
         )
         team_snapshot = (storage_root.expanduser() / 'models' / 'pretrained' / 'siglip-base-patch16-224').resolve()
 
-    with args.output.open('xb'):
-        pass
-
     def report_progress(done: int, total: int) -> None:
         if done == 1 or done % 100 == 0 or (total and done == total):
             suffix = f' of {total:,}' if total else ''
             print(f'Processed {done:,}{suffix} frames')
 
-    summary = process_video(
-        args.input, people_detector, ball_detector,
-        lambda info: opencv_mp4_writer(args.output, info),
-        csv_path=csv_path, jsonl_path=jsonl_path,
-        people_confidence=people_confidence, ball_confidence=ball_confidence,
-        tracking_config=config, team_snapshot=team_snapshot, max_frames=args.max_frames,
-        progress=report_progress,
-        team_progress=lambda message: print(message),
-        require_even_dimensions=True,
-    )
-    report = asdict(summary)
-    # Retain the exported field for consumers of the existing JSON summary.
-    report['tracking_config']['people_tracker'] = 'botsort'
-    report.update(
-        input=str(args.input.resolve()),
-        detection={
-            'profile': detection.profile,
-            'people_weights': str(detection.people_weights),
-            'people_image_size': detection.people_image_size,
-            'people_confidence': people_confidence,
-            'people_candidate_confidence': candidate_confidence,
-            'ball_weights': str(detection.ball_weights),
-            'ball_confidence': ball_confidence,
-        },
-        outputs={'video': str(args.output), 'csv': str(csv_path), 'jsonl': str(jsonl_path)},
-        team={
-            'configuration': {
-                'method': 'siglip_umap_kmeans',
-                'siglip_snapshot': str(team_snapshot),
+    with transaction.staging() as staged_paths:
+        video, csv_path, jsonl_path, summary_path = staged_paths
+        summary = process_video(
+            args.input, people_detector, ball_detector,
+            lambda info: opencv_mp4_writer(video, info),
+            csv_path=csv_path, jsonl_path=jsonl_path,
+            people_confidence=people_confidence, ball_confidence=ball_confidence,
+            tracking_config=config, team_snapshot=team_snapshot, max_frames=args.max_frames,
+            progress=report_progress,
+            team_progress=lambda message: print(message),
+            require_even_dimensions=True,
+        )
+        report = asdict(summary)
+        # Retain the exported field for consumers of the existing JSON summary.
+        report['tracking_config']['people_tracker'] = 'botsort'
+        final_outputs = dict(zip(('video', 'csv', 'jsonl'), map(str, output_paths[:3]), strict=True))
+        report.update(
+            input=str(args.input.resolve()),
+            detection={
+                'profile': detection.profile,
+                'people_weights': str(detection.people_weights),
+                'people_image_size': detection.people_image_size,
+                'people_confidence': people_confidence,
+                'people_candidate_confidence': candidate_confidence,
+                'ball_weights': str(detection.ball_weights),
+                'ball_confidence': ball_confidence,
             },
-            'outcome': {
-                'status': summary.team_status,
-                'sample_count': summary.team_sample_count,
-                'cluster_sizes': summary.team_cluster_sizes,
-                'warning': summary.team_warning,
+            outputs=final_outputs,
+            team={
+                'configuration': {
+                    'method': 'siglip_umap_kmeans',
+                    'siglip_snapshot': str(team_snapshot),
+                },
+                'outcome': {
+                    'status': summary.team_status,
+                    'sample_count': summary.team_sample_count,
+                    'cluster_sizes': summary.team_cluster_sizes,
+                    'warning': summary.team_warning,
+                },
             },
-        },
-    )
-    with summary_path.open('x', encoding='utf-8') as file:
-        json.dump(report, file, indent=2, allow_nan=False)
+        )
+        with summary_path.open('x', encoding='utf-8') as file:
+            json.dump(report, file, indent=2, allow_nan=False)
+        validate_outputs(staged_paths, summary, final_outputs)
+        transaction.publish(staged_paths)
     print(json.dumps(report, indent=2, allow_nan=False))
-
 
 
 if __name__ == '__main__':

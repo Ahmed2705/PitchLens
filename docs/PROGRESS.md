@@ -2,6 +2,12 @@
 
 PitchLens detects players, goalkeepers, referees and the ball, tracks people and the ball, and classifies the two teams automatically. Streamlit and the CLI use the same engine in `src/pitchlens/video_processing.py`. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Transactional CLI output publication
+
+- The CLI writes the MP4, CSV, JSONL and JSON summary in a temporary directory beside the requested output. It decodes the full MP4 and validates the tabular exports and summary before publishing. Output names, schemas and the shared processing engine are unchanged.
+- The CLI records staged and final paths, file identities, sizes and SHA-256 hashes before publishing with no-clobber hard links. A rerun with the same output can finish a pending publication or clean up a completed one. Conflicts stop recovery and preserve existing files. The JSON summary is published last.
+- The virtual environment discovered 158 tests. Of those, 157 passed, zero failed and the CUDA resume smoke test was skipped by hiding CUDA to avoid trainer setup. The 20 transaction tests cover staging, artifact validation, collision protection, rollback and interrupted cleanup. A separate process exited after publishing the MP4, and the next CLI invocation recovered the remaining files without loading detectors. Compilation, `pip check`, CLI argument and shared entry-point checks, and `git diff --check` passed.
+
 ## Removal of discontinued research
 
 - Removed the calibration, pitch mapping, movement, possession and pass-detection code, their exclusive helpers, evaluation scripts, tests and detailed documentation. The active detection, tracking, team classification and shared video-processing code was unchanged. BoT-SORT still uses sparse optical flow, and camera cuts still reset tracking state.

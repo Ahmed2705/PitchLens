@@ -17,7 +17,11 @@ When reusing an older tracking JSON, remove its `people_tracker` entry before pa
   --config configs\tracking.json --device auto
 ```
 
-The shared CLI writes same-stem `.csv`, `.jsonl` and `.json` sidecars in addition to the MP4. The output directory must exist. Use a fresh name to avoid an output collision. MP4 output requires even frame dimensions and has no audio. Incomplete artifacts can remain after a failure. Choose a new name after examining them. `--device cpu` and `--device cuda` select the inference device. `--max-frames` supports smoke checks. Processing is sequential and exports at the reported source frame rate.
+The shared CLI writes same-stem `.csv`, `.jsonl` and `.json` sidecars in addition to the MP4. The output directory must exist and support hard links. MP4 output requires even frame dimensions and has no audio. `--device cpu` and `--device cuda` select the inference device. `--max-frames` supports smoke checks. Processing is sequential and exports at the reported source frame rate.
+
+The CLI stages all four files beside the destination and validates them before publishing. It decodes the complete MP4 and checks the CSV, JSONL and summary. Files are published individually without replacing existing paths, with the JSON summary published last. The CLI prints the summary after publication.
+
+If a process exits during publication, rerun the CLI with the same `--output`. It checks the saved file identities and SHA-256 hashes, then finishes the interrupted publication or reports a conflict for review. Keep the `.pitchlens-*.transaction.json` manifest and its staging directory together for recovery. A forced exit before publication can leave an unreferenced `.pitchlens-stage-*` directory. Those files were never published. Recovery handles interrupted processes, and durability after power loss depends on the filesystem.
 
 The summary JSON separates `team.configuration` (method and SigLIP snapshot) from `team.outcome`. The outcome status is `completed`, `setup_failed`, `assignment_failed` or `not_configured`; sample count, cluster sizes and any warning remain available when assignment fails after fitting.
 
