@@ -37,21 +37,25 @@ class Frame:
     image_sha256: str
     label_sha256: str
     group: str
+    label_path: Path | None = None
 
     def verified_payload(self) -> tuple[bytes, bytes]:
-        label = label_for(self.image)
+        label = self.label_path or label_for(self.image)
         return (verified_bytes(self.image, self.image_sha256),
                 verified_bytes(label, self.label_sha256))
 
     def snapshot(self, destination: Path) -> Frame:
-        image, label = self.verified_payload()
         path = destination / "images" / self.image.name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        target_label = label_for(path)
-        target_label.parent.mkdir(exist_ok=True)
-        path.write_bytes(image)
-        target_label.write_bytes(label)
-        return Frame(path, self.image_sha256, self.label_sha256, self.group)
+        return self.snapshot_at(path, label_for(path))
+
+    def snapshot_at(self, image_path: Path, label_path: Path) -> Frame:
+        image, label = self.verified_payload()
+        image_path.parent.mkdir(parents=True, exist_ok=True)
+        label_path.parent.mkdir(parents=True, exist_ok=True)
+        image_path.write_bytes(image)
+        label_path.write_bytes(label)
+        explicit_label = None if label_path == label_for(image_path) else label_path
+        return Frame(image_path, self.image_sha256, self.label_sha256, self.group, explicit_label)
 
 
 def verified_bytes(path: Path, expected: str) -> bytes:
@@ -107,4 +111,44 @@ def manifest_frames(root: Path, rows: list[dict], split: str) -> list[Frame]:
     if actual != expected:
         raise ValueError(f"Evaluation files differ from manifest. Missing: {sorted(expected - actual)}. "
                          f"Unexpected: {sorted(actual - expected)}")
+    return [frames[path] for path in sorted(frames)]
+
+
+def gsr_manifest_frames(root: Path, rows: list[dict], split: str) -> list[Frame]:
+    """Verify the split inventory of the pinned GSR 2025 YOLO export."""
+    partition, matches = {"train": ("train", {"4", "6", "9"}),
+                          "val": ("valid", {"2", "3", "5"}),
+                          "test": ("test", {"7", "8", "11"})}[split]
+    yolo = root / "yolo"
+    if any(linked(path) for path in (yolo, yolo / "images", yolo / "labels")):
+        raise ValueError("Linked GSR export directory")
+    frames = {}
+    for row in rows:
+        if row.get("split") != split:
+            continue
+        sequence, frame = row.get("sequence"), row.get("frame")
+        if (not isinstance(sequence, str) or not re.fullmatch(r"SNGS-\d{3}", sequence)
+                or type(frame) is not int or not 1 <= frame <= 750
+                or row.get("partition") != partition or row.get("game_id") not in matches):
+            raise ValueError(f"Invalid official GSR source assignment for {split}")
+        stem = f"{sequence}_{frame:06d}"
+        image = f"yolo/images/{split}/{stem}.jpg"
+        label = f"yolo/labels/{split}/{stem}.txt"
+        if (row.get("image") != image or row.get("label") != label
+                or row.get("image_member") != f"{sequence}/img1/{frame:06d}.jpg"):
+            raise ValueError(f"Unexpected GSR manifest paths for {stem}")
+        image_hash, label_hash = row.get("image_sha256"), row.get("label_sha256")
+        if not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)
+                   for value in (image_hash, label_hash)):
+            raise ValueError(f"Invalid GSR image or label SHA-256 for {stem}")
+        path = root / image
+        if path in frames:
+            raise ValueError(f"Duplicate GSR manifest entry: {image}")
+        frames[path] = Frame(path, image_hash, label_hash, row["game_id"], root / label)
+    if not frames:
+        raise ValueError(f"Frozen manifest has no {split} frames")
+    expected = set(frames) | {frame.label_path for frame in frames.values()}
+    actual = tree_files(yolo / "images" / split) | tree_files(yolo / "labels" / split)
+    if actual != expected:
+        raise ValueError(f"GSR {split} files differ from the manifest")
     return [frames[path] for path in sorted(frames)]

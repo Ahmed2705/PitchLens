@@ -20,13 +20,18 @@ os.environ.setdefault("MPLCONFIGDIR", str(PROJECT / "outputs" / "matplotlib"))
 os.environ.setdefault("YOLO_AUTOINSTALL", "False")
 
 import torch
+import yaml
 from ultralytics import YOLO
 from ultralytics.models.yolo.detect import DetectionTrainer
 from ultralytics.nn.tasks import load_checkpoint
 from ultralytics.utils.torch_utils import unwrap_model
 
-from pitchlens.detection_manifest import labels_match, manifest_frames, verified_bytes
+from pitchlens.detection_manifest import gsr_manifest_frames, labels_match, manifest_frames, verified_bytes
 from pitchlens.detector import CLASS_NAMES
+from pitchlens.gsr_archive import REVISION as GSR_REVISION
+from pitchlens.gsr_detection import CLASSES as GSR_CLASSES
+
+GSR_INITIAL_WEIGHTS_SHA256 = "646f8bc3fe0a656803d95c294f7852321748cb29d13466a1af8862e2db384a1b"
 
 
 def digest(path: Path) -> str:
@@ -135,10 +140,13 @@ class PitchLensTrainer(DetectionTrainer):
         self.add_callback("on_pretrain_routine_end", self.verify_training_snapshot)
 
     def verify_training_snapshot(self, trainer):
-        root = Path(trainer.args.data).parent
-        rows = json.loads(verified_bytes(root / "manifest.json", self.manifest_sha256))
+        data = Path(trainer.args.data)
+        root, _, rows, gsr = training_manifest(data, self.manifest_sha256)
+        frames_for = gsr_manifest_frames if gsr else manifest_frames
+        if gsr and trainer.data["names"] != dict(enumerate(GSR_CLASSES)):
+            raise ValueError("Training loader did not preserve the three GSR class IDs")
         for split, loader in (("train", trainer.train_loader), ("val", trainer.test_loader)):
-            frames = manifest_frames(root, rows, split)
+            frames = frames_for(root, rows, split)
             fraction = loader.dataset.fraction
             count = fraction if isinstance(fraction, int) else max(1, round(len(frames) * fraction))
             expected = {frame.image for frame in frames[:count]}
@@ -297,13 +305,47 @@ def verify_resume_state(trainer, checkpoint: dict) -> dict:
             "early_stopping": stopper_state}
 
 
+def training_manifest_path(data: Path) -> Path:
+    adjacent = data.parent / "manifest.json"
+    if data.name == "data.yaml" and data.parent.name == "yolo" and not adjacent.exists():
+        return data.parent.parent / "manifest.json"
+    return adjacent
+
+
+def training_manifest(data: Path, expected: str) -> tuple[Path, bytes, list[dict], bool]:
+    path = training_manifest_path(data)
+    manifest = verified_bytes(path, expected)
+    payload = json.loads(manifest)
+    gsr = path.parent != data.parent
+    if gsr:
+        if not isinstance(payload, dict) or payload.get("source_revision") != GSR_REVISION:
+            raise ValueError("Expected a manifest from the pinned SoccerNet GSR 2025 release")
+        names = dict(enumerate(GSR_CLASSES))
+        config = {"train": "images/train", "val": "images/val", "names": names}
+        actual = yaml.safe_load(data.read_bytes())
+        if actual not in (config, {**config, "test": "images/test"}):
+            raise ValueError("Unexpected GSR data.yaml paths or classes")
+        payload = payload.get("images")
+    if not isinstance(payload, list) or any(not isinstance(row, dict) for row in payload):
+        raise ValueError("Malformed training manifest")
+    return path.parent, manifest, payload, gsr
+
+
 def stage_training_data(data: Path, expected: str, snapshot: Path) -> Path:
-    manifest = verified_bytes(data.parent / "manifest.json", expected)
-    rows = json.loads(manifest)
+    root, manifest, rows, gsr = training_manifest(data, expected)
+    frames_for = gsr_manifest_frames if gsr else manifest_frames
     for split in ("train", "val"):
-        for frame in manifest_frames(data.parent, rows, split):
-            frame.snapshot(snapshot / split)
+        for frame in frames_for(root, rows, split):
+            if gsr:
+                frame.snapshot_at(snapshot / frame.image.relative_to(root), snapshot / frame.label_path.relative_to(root))
+            else:
+                frame.snapshot(snapshot / split)
     (snapshot / "manifest.json").write_bytes(manifest)
+    if gsr:
+        local_data = snapshot / "yolo" / "data.yaml"
+        local_data.write_text(yaml.safe_dump({"train": "images/train", "val": "images/val",
+                                             "names": dict(enumerate(GSR_CLASSES))}), encoding="utf-8")
+        return local_data
     local_data = snapshot / "data.yaml"
     names = ", ".join(CLASS_NAMES)
     local_data.write_text(f"train: train/images\nval: val/images\nnames: [{names}]\n", encoding="utf-8")
@@ -312,7 +354,8 @@ def stage_training_data(data: Path, expected: str, snapshot: Path) -> Path:
 
 def resume_detection(data: Path, weights: Path, run: Path, manifest_sha256: str, *, smoke: bool,
                      best_weights: Path | None = None) -> dict:
-    root = data.parent
+    root = training_manifest_path(data).parent
+    classes = GSR_CLASSES if root != data.parent else CLASS_NAMES
     checkpoint_dir = weights.parent.parent if weights.parent.name == "weights" else weights.parent
     if run.is_relative_to(root) or run.is_relative_to(checkpoint_dir):
         raise ValueError("Use a new run outside the dataset and the original checkpoint directory")
@@ -328,7 +371,7 @@ def resume_detection(data: Path, weights: Path, run: Path, manifest_sha256: str,
         weights_sha256 = digest(local_weights)
         model, checkpoint = load_checkpoint(local_weights)
         checkpoint_manifest(checkpoint, manifest_sha256)
-        if (model.task != "detect" or model.names != dict(enumerate(CLASS_NAMES))
+        if (model.task != "detect" or model.names != dict(enumerate(classes))
                 or checkpoint.get("epoch", -1) < 0 or not checkpoint.get("optimizer")
                 or "scaler" not in checkpoint or checkpoint.get("ema") is None):
             raise ValueError("Checkpoint lacks the required detection continuation state")
@@ -376,13 +419,15 @@ def main() -> None:
     parser.add_argument("--run", type=Path, required=True, help="New experiment directory")
     parser.add_argument("--config", type=Path, default=PROJECT / "configs" / "detection_train.json")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--smoke", action="store_true", help="Run one epoch using 5% of training images")
+    mode.add_argument("--smoke", action="store_true", help="Run one epoch (full GSR split or 5%% of legacy train images)")
     mode.add_argument("--resume", action="store_true", help="Continue a stateful checkpoint in an isolated run")
     mode.add_argument("--resume-smoke", action="store_true", help="Verify resumed state without running any epochs")
     parser.add_argument("--manifest-sha256", required=True, help="Previously recorded training manifest SHA-256")
     parser.add_argument("--best-weights", type=Path, help="Matching best checkpoint if the original best.pt is elsewhere")
     parser.add_argument("--save-resumable", action="store_true",
                         help="Keep the latest checkpoint with optimizer and scaler state")
+    parser.add_argument("--batch", type=int, help="Override the fixed batch for a fresh run")
+    parser.add_argument("--workers", type=int, help="Override dataloader workers for a fresh run")
     args = parser.parse_args()
     data, weights, run = args.data.resolve(), args.weights.resolve(), args.run.resolve()
     for path in (data, weights, args.config):
@@ -391,6 +436,8 @@ def main() -> None:
     if not torch.cuda.is_available():
         parser.error("CUDA is unavailable; this training configuration requires the approved NVIDIA GPU")
     if args.resume or args.resume_smoke:
+        if args.batch is not None or args.workers is not None:
+            parser.error("--batch and --workers apply to fresh training or smoke runs")
         best_weights = args.best_weights.resolve() if args.best_weights else None
         print(json.dumps(resume_detection(data, weights, run, args.manifest_sha256, smoke=args.resume_smoke,
                                           best_weights=best_weights), indent=2))
@@ -404,12 +451,28 @@ def main() -> None:
         parser.error("Detection training requires the approved single GPU, device 0")
     if not parameters.get("save", True):
         parser.error("Checkpoint saving must stay enabled to preserve every selected best")
-    if run.is_relative_to(data.parent):
+    root = training_manifest_path(data).parent
+    gsr = root != data.parent
+    if run.is_relative_to(root):
         parser.error("Use a new run outside the prepared dataset")
+    if args.batch is not None:
+        if args.batch < 1:
+            parser.error("--batch must be positive")
+        parameters["batch"] = args.batch
+    if args.workers is not None:
+        if args.workers < 0:
+            parser.error("--workers must be nonnegative")
+        parameters["workers"] = args.workers
+    if gsr and (not parameters.get("val", True) or parameters.get("split", "val") != "val"
+                or parameters.get("single_cls") or parameters.get("classes") is not None):
+        parser.error("GSR training requires validation on val and all three classes")
+    weights_sha256 = digest(weights)
+    if gsr and (weights_sha256 != GSR_INITIAL_WEIGHTS_SHA256 or not parameters.get("pretrained", True)):
+        parser.error("Fresh GSR training requires the verified official YOLO26s pretrained weights")
     if args.smoke:
-        parameters.update(epochs=1, fraction=0.05, save_period=-1)
+        parameters.update(epochs=1, fraction=1.0 if gsr else 0.05, save_period=-1)
     run.mkdir(parents=True, exist_ok=False)
-    info = {"weights": str(weights), "weights_sha256": digest(weights), "data": str(data),
+    info = {"weights": str(weights), "weights_sha256": weights_sha256, "data": str(data),
             "data_sha256": digest(data), "parameters": parameters, "smoke": args.smoke,
             "torch_version": torch.__version__, "cuda_version": torch.version.cuda,
             "gpu": torch.cuda.get_device_name(0)}

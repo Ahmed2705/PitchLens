@@ -10,6 +10,7 @@ __pycache__/
 pip-wheel-metadata/
 .venv/
 venv/
+env/
 
 # Testing, linting and notebook caches
 .pytest_cache/
@@ -29,6 +30,14 @@ htmlcov/
 *.log
 *.tmp
 *.temp
+*.part
+*.partial
+*.download
+*.pid
+*.lock
+*.bak
+*.orig
+*.rej
 /logs/*
 /tmp/*
 
@@ -40,6 +49,7 @@ htmlcov/
 /data/**/images/*
 /data/**/labels/*
 /data/**/annotations/*
+/data/**/original_annotations/*
 /data/**/train/*
 /data/**/val/*
 /data/**/valid/*
@@ -50,6 +60,7 @@ htmlcov/
 /datasets/**/images/*
 /datasets/**/labels/*
 /datasets/**/annotations/*
+/datasets/**/original_annotations/*
 /datasets/**/train/*
 /datasets/**/val/*
 /datasets/**/valid/*
@@ -64,6 +75,9 @@ htmlcov/
 /data/**/*.gz
 /data/**/*.7z
 /data/**/*.rar
+/data/**/*.bz2
+/data/**/*.xz
+/data/**/*.zst
 /datasets/**/*.zip
 /datasets/**/*.tar
 /datasets/**/*.tar.*
@@ -71,6 +85,9 @@ htmlcov/
 /datasets/**/*.gz
 /datasets/**/*.7z
 /datasets/**/*.rar
+/datasets/**/*.bz2
+/datasets/**/*.xz
+/datasets/**/*.zst
 
 # Match footage and exported videos
 *.mp4
@@ -91,6 +108,9 @@ htmlcov/
 *.onnx
 *.ckpt
 *.safetensors
+*.weights
+*.engine
+*.tflite
 /checkpoints/*
 /models/**/checkpoints/*
 /runs/*
@@ -106,6 +126,7 @@ htmlcov/
 # Environment files, credentials and keys
 .env
 .env.*
+*.env
 !.env.example
 !.env.sample
 !.env.template
@@ -113,7 +134,12 @@ htmlcov/
 !.env.*.sample
 !.env.*.template
 /secrets/
+/credentials/
+.aws/
 credentials.json
+*_credentials.*
+*.credential
+*.credentials
 service-account-key.json
 *.key
 *.pem

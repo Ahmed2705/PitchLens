@@ -50,7 +50,7 @@ The license statements above are from the dataset exports; rights to the underly
 
 Both export class mappings are verified against their metadata. The output mapping is `0: player`, `1: goalkeeper`, `2: referee`, `3: ball`. Goal polygons and corner boxes are removed. Images and boxes are validated, with sub-pixel edge overflows clipped only within a one-pixel tolerance. Conflicting retained-class labels on byte-identical images stop preparation.
 
-The Foundation Reliability audit covers both baseline exports plus Wrkplace, IFAP and Football Player Referee and Goalkeeper Detection. Its inventory and split recommendations are in `E:\PitchLensStorage\outputs\dataset-audit-v1`. The current cumulative dataset download cap is 2.5 GB excluding pretrained weights. The baseline uses the partition described below.
+The Foundation Reliability audit covers both baseline exports plus Wrkplace, IFAP and Football Player Referee and Goalkeeper Detection. Its inventory and split recommendations are in `E:\PitchLensStorage\outputs\dataset-audit-v1`. The current cumulative dataset download cap is 4.5 GB excluding pretrained weights. The baseline uses the partition described below.
 
 [Detection candidate v1](DETECTION_CANDIDATE_V1.md) documents the revised split, reservation, and existing-checkpoint development evaluation for architectural review.
 
