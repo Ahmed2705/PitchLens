@@ -54,6 +54,17 @@ class DetectorTests(unittest.TestCase):
         self.assertEqual(self.backend.predict.call_args.kwargs["imgsz"], 960)
         self.assertEqual(self.backend.predict.call_args.kwargs["conf"], .4)
 
+    def test_per_frame_confidence_override_preserves_default_and_model(self):
+        self.backend.predict.return_value = [SimpleNamespace(boxes=None)]
+        detector = Detector(self.weights, confidence=.25, device="cpu")
+        frame = np.zeros((60, 100, 3), dtype=np.uint8)
+        detector.detect(frame, confidence=.60)
+        detector.detect(frame)
+        self.assertEqual([call.kwargs["conf"] for call in self.backend.predict.call_args_list], [.60, .25])
+        self.model_factory.assert_called_once()
+        with self.assertRaises(ValueError):
+            detector.detect(frame, confidence=float("nan"))
+
     @patch("pitchlens.detector.torch.cuda.is_available", return_value=False)
     def test_invalid_inputs_and_unavailable_cuda(self, _cuda):
         with self.assertRaises(FileNotFoundError):

@@ -68,6 +68,28 @@ python -c "import pitchlens; print(pitchlens.__file__)"
 python -m pip check
 ```
 
+## Local detection dashboard
+
+From the repository root, install the dashboard and team-classification extras into the PitchLens environment and start the app:
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -e ".[dashboard,teams]"
+.\.venv\Scripts\python.exe -m streamlit run app.py
+```
+
+Open `http://127.0.0.1:8501`, upload a short MP4, AVI or MOV, or choose a sample, then click **Run Analysis**. The app uses the `final` profile and automatically selects CUDA when available. Its default confidences are 0.25 for people and 0.15 for the ball. Downloads include a silent H.264 MP4 and a CSV with one row per detection, zero-based frame indices, timestamps in seconds, and original-frame pixel coordinates.
+
+The dashboard fits two clip-wide team prototypes using the existing offline SigLIP snapshot, UMAP and K-means. Player-only BoT-SORT association uses sparse optical-flow camera compensation to supply the temporary IDs needed for confirmation. Blue represents Team A, magenta represents Team B, and gray represents Unknown. The CSV's `team` column uses `1` for A, `2` for B, and an empty value for unknown players and other detection classes. Team totals count player detection instances across frames. A camera cut clears player associations and team confirmation while keeping the clip's team prototypes.
+
+The sample directory defaults to `E:\PitchLensStorage\footage` when available. To use different locations, set either variable before starting the app:
+
+```powershell
+$env:PITCHLENS_SAMPLE_DIR = 'C:\path\to\samples'
+$env:PITCHLENS_STORAGE_ROOT = 'C:\path\to\PitchLensStorage'
+```
+
+`PITCHLENS_STORAGE_ROOT` overrides external checkpoint storage and the default sample directory. The team snapshot is loaded from `models/pretrained/siglip-base-patch16-224` under that root. If team setup or inference fails, the dashboard reports the error and continues detection and export with unknown teams for affected players. `PITCHLENS_SAMPLE_DIR` overrides only the sample directory. Uploads work without a sample directory. Input support depends on the installed decoder. The app exports at a constant frame rate using the source's reported FPS. The browser preview may use a silent re-encode for input formats that cannot play directly. Statistics count detection instances across frames. The original command-line annotator remains available.
+
 ## Repository layout
 
 | Path | Responsibility |

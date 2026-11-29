@@ -150,19 +150,33 @@ class AutomaticTeamClassifier:
                 for track in tracked.tracks]
 
 
-def prepare_automatic_teams(video: Path, detector: Detector, snapshot: Path,
-                            max_frames: int | None = None) -> AutomaticTeamClassifier:
-    """Seek over the analysis range on a separate capture before the main pass."""
+def _validate_snapshot(snapshot: Path) -> Path:
     snapshot = snapshot.expanduser().resolve()
     for name in ('config.json', 'preprocessor_config.json', 'model.safetensors'):
         if not (snapshot / name).is_file():
             raise FileNotFoundError(f'Missing SigLIP snapshot file {snapshot / name}. '
                                     'Supply --siglip-snapshot with the local checkpoint directory.')
-    config = AutomaticTeamConfig()
+    return snapshot
+
+
+def load_automatic_team_encoder(snapshot: Path, device: str) -> SiglipEncoder:
+    """Load the offline SigLIP encoder with the automatic classifier's settings."""
+    snapshot = _validate_snapshot(snapshot)
     try:
-        encoder = SiglipEncoder(snapshot, detector.device, batch_size=config.batch_size, mean_pool=True)
+        return SiglipEncoder(snapshot, device, batch_size=AutomaticTeamConfig().batch_size, mean_pool=True)
     except Exception as exc:
-        raise RuntimeError(f'Cannot initialize SigLIP at {snapshot} on {detector.device}: {exc}') from exc
+        raise RuntimeError(f'Cannot initialize SigLIP at {snapshot} on {device}: {exc}') from exc
+
+
+def prepare_automatic_teams(video: Path, detector: Detector, snapshot: Path,
+                            max_frames: int | None = None, *,
+                            encoder: SiglipEncoder | None = None) -> AutomaticTeamClassifier:
+    """Seek over the analysis range on a separate capture before the main pass."""
+    if encoder is None:
+        encoder = load_automatic_team_encoder(snapshot, detector.device)
+    else:
+        _validate_snapshot(snapshot)
+    config = AutomaticTeamConfig()
     classifier = AutomaticTeamClassifier(encoder, config)
     capture = cv2.VideoCapture(str(video))
     crops = []

@@ -1,14 +1,12 @@
 """Annotate one video with the trained frame detector."""
 import argparse
 import json
-import time
-from collections import Counter
 from pathlib import Path
 
 import cv2
 import numpy as np
-from pitchlens.ball_detector import BallDetector, add_detection_arguments, combine_detections, video_detection_settings
-from pitchlens.detector import CLASS_NAMES, Detector
+from pitchlens.ball_detector import add_detection_arguments, video_detection_settings
+from pitchlens.video_annotation import annotate_video, load_video_detectors, opencv_mp4_writer
 
 
 def main():
@@ -23,54 +21,23 @@ def main():
         settings = video_detection_settings(args)
     except ValueError as exc:
         p.error(str(exc))
-    dedicated = settings.ball_weights is not None
-    detector = Detector(settings.people_weights, image_size=settings.people_image_size,
-                        confidence=settings.people_confidence, device=args.device, people_only=dedicated)
-    ball_detector = BallDetector(settings.ball_weights, settings.ball_config, device=args.device) if dedicated else None
-    cap = cv2.VideoCapture(str(args.input))
-    if not cap.isOpened():
-        raise ValueError('Cannot open video')
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    width, height = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    expected = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    if fps <= 0 or width <= 0 or height <= 0:
-        raise ValueError('Invalid video properties')
-    writer = cv2.VideoWriter(str(args.output), cv2.VideoWriter_fourcc(*'mp4v'), fps, (width, height))
-    if not writer.isOpened():
-        raise ValueError('Cannot open MP4 writer')
-    counts = Counter()
-    ball_frames = 0
-    frames = 0
+    detector, ball_detector = load_video_detectors(settings, args.device)
     samples = []
-    start = time.perf_counter()
-    try:
-        while True:
-            ok, frame = cap.read()
-            if not ok:
-                break
-            people = detector.detect(frame)
-            ball = ball_detector.detect(frame) if ball_detector is not None else None
-            detections = combine_detections(people, ball)
-            ball_frames += int(any(d.class_id == 3 for d in detections))
-            for d in detections:
-                counts[CLASS_NAMES[d.class_id]] += 1
-                x1, y1, x2, y2 = map(round, d.xyxy)
-                cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 220, 255), 2)
-                cv2.putText(frame, f'{CLASS_NAMES[d.class_id]} {d.confidence:.2f}', (x1, max(15, y1-4)), cv2.FONT_HERSHEY_SIMPLEX, .45, (0, 220, 255), 1)
-            writer.write(frame)
-            if expected and frames in {0, expected//4, expected//2, 3*expected//4, expected-1}:
-                samples.append(cv2.resize(frame, (640, 360)))
-            frames += 1
-    finally:
-        cap.release()
-        writer.release()
-    elapsed = time.perf_counter() - start
-    if not frames:
-        raise ValueError('No frames decoded')
+
+    def collect_sample(index, _timestamp, _detections, frame, info):
+        expected = info.frame_count
+        if expected and index in {0, expected // 4, expected // 2, 3 * expected // 4, expected - 1}:
+            samples.append(cv2.resize(frame, (640, 360)))
+
+    annotation = annotate_video(args.input, detector.detect, ball_detector.detect if ball_detector else None,
+                                lambda info: opencv_mp4_writer(args.output, info), on_frame=collect_sample)
+    source = annotation.source
     if samples:
         cv2.imwrite(str(args.output.with_suffix('.jpg')), np.vstack(samples))
-    result = {'frames': frames, 'reported_input_frames': expected, 'source_fps': fps, 'width': width, 'height': height,
-              'elapsed_seconds': elapsed, 'processing_fps': frames/elapsed, 'detections': dict(counts), 'frames_with_ball_detection': ball_frames,
+    result = {'frames': annotation.frames, 'reported_input_frames': source.frame_count, 'source_fps': source.fps,
+              'width': source.width, 'height': source.height, 'elapsed_seconds': annotation.elapsed_seconds,
+              'processing_fps': annotation.processing_fps, 'detections': annotation.detections,
+              'frames_with_ball_detection': annotation.ball_frames,
               'device': detector.device, 'image_size': detector.image_size, 'confidence': detector.confidence,
               'detector_profile': settings.profile, 'weights': str(settings.people_weights)}
     if settings.ball_config is not None:

@@ -83,6 +83,45 @@ class AutomaticTeamTests(unittest.TestCase):
             with self.assertRaisesRegex(FileNotFoundError, 'Missing SigLIP snapshot'):
                 prepare_automatic_teams(Path('input.mp4'), Mock(), Path(temp))
 
+    def test_preloaded_encoder_is_reused_and_fit_failure_is_reported(self):
+        encoder = Mock()
+        detector = Mock()
+        detector.detect.return_value = []
+        with tempfile.TemporaryDirectory() as temp:
+            snapshot = Path(temp)
+            for name in ('config.json', 'preprocessor_config.json', 'model.safetensors'):
+                (snapshot / name).touch()
+            with (patch('pitchlens.automatic_team.cv2.VideoCapture') as capture,
+                  patch('pitchlens.automatic_team.SiglipEncoder') as constructor,
+                  patch('pitchlens.automatic_team.AutomaticTeamClassifier.fit', autospec=True) as fit):
+                capture.return_value.get.return_value = 1
+                capture.return_value.read.return_value = (True, self.frame)
+                first = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
+                second = prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
+                self.assertIsNot(first, second)
+                self.assertIs(first.encoder, encoder)
+                self.assertIs(second.encoder, encoder)
+                self.assertEqual(fit.call_count, 2)
+                fit.side_effect = RuntimeError('UMAP failed')
+                with self.assertRaisesRegex(RuntimeError, 'Cannot fit SigLIP/UMAP team clusters.*UMAP failed'):
+                    prepare_automatic_teams(Path('clip.mp4'), detector, snapshot, encoder=encoder)
+                constructor.assert_not_called()
+
+    def test_default_confirmation_retains_prototypes_across_two_cuts(self):
+        cfg = AutomaticTeamConfig()
+        self.assertEqual((cfg.min_detection_confidence, cfg.min_similarity, cfg.min_margin,
+                          cfg.min_observations, cfg.retry_interval), (.4, .65, .035, 2, 12))
+        encoder = Mock(return_value=np.eye(2, dtype=np.float32))
+        classifier = AutomaticTeamClassifier(encoder)
+        classifier.prototypes = np.eye(2, dtype=np.float32)
+        players = (self.player, replace(self.player, track_id=2, xyxy=(100., 15., 130., 86.)))
+        for shot, start in enumerate((0, 20, 40)):
+            for offset, expected in ((0, [None, None]), (11, [None, None]), (12, [1, 2]), (13, [1, 2])):
+                frame = FrameTracks(start + offset, shot, bool(shot and offset == 0), players, ())
+                self.assertEqual(classifier.update(self.frame, frame), expected)
+        self.assertEqual(encoder.call_count, 6)
+        np.testing.assert_array_equal(classifier.prototypes, np.eye(2))
+
     def test_default_runner_preserves_numeric_team_and_track_schema(self):
         classifier = AutomaticTeamClassifier(Mock(return_value=[[1, 0], [0, 1]]),
                                              AutomaticTeamConfig(min_observations=1))

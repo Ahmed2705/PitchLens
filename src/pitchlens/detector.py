@@ -91,19 +91,23 @@ class Detector:
                              f"got task {self._model.task!r} and classes {names!r}")
         return {class_id: class_id for class_id in range(len(actual))}
 
-    def detect(self, frame: np.ndarray) -> list[Detection]:
+    def detect(self, frame: np.ndarray, *, confidence: float | None = None) -> list[Detection]:
         """Detect objects in one nonempty H×W×3 OpenCV BGR frame.
 
         Coordinates are clipped to the original frame boundaries. An empty
         detection result is returned as an empty list. Tracking callers can
         request a separate confidence floor for people candidates at setup.
+        An explicit confidence overrides the default floor for this call.
         """
         if not isinstance(frame, np.ndarray):
             raise TypeError("frame must be a NumPy array")
         if frame.dtype != np.uint8 or frame.ndim != 3 or frame.shape[2] != 3 or not frame.shape[0] or not frame.shape[1]:
             raise ValueError("frame must be a nonempty H×W×3 uint8 BGR array")
         height, width = frame.shape[:2]
-        confidence = self.confidence if self.candidate_confidence is None else self.candidate_confidence
+        if confidence is None:
+            confidence = self.confidence if self.candidate_confidence is None else self.candidate_confidence
+        else:
+            validate_inference_settings(confidence, self.image_size)
         minimum_confidence = min([confidence, *self.class_confidence.values()])
         options = {"classes": list(range(BALL_CLASS_ID))} if self.people_only else {}
         try:
