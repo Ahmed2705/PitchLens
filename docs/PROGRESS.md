@@ -1,14 +1,24 @@
 # Development progress
 
-PitchLens has an approved dual-model detection default and a verified local tracking integration. Ground-truth tracking evaluation remains outstanding.
+The approved product scope is player, goalkeeper, referee and ball detection; people and ball tracking; automatic team classification; and Streamlit and CLI interfaces. Both interfaces use the shared engine in `src/pitchlens/video_processing.py`. Calibration, pitch mapping, movement, possession, pass and shot detection, and heatmaps remain historical experiments outside the active product scope. Preserve their records for reproducibility until the separately planned cleanup. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
-## Dashboard BoT-SORT association
+## Shared Streamlit and CLI processing engine
 
-- The dashboard's internal outfield associator uses the same BoT-SORT initialization as the tracking CLI, with sparse optical-flow camera compensation and ReID disabled. It passes the unannotated frame for camera motion estimation and maps associated IDs back through the tracker's input indices. Player boxes, confidence scores, export thresholds, team confirmation and the current-observation display check retain their existing behavior.
-- All 253 tests passed. Focused coverage includes camera motion with overlapping players, original box mapping, cut resets, team reconfirmation and fallback when BoT-SORT initialization fails.
-- Chrome played both annotated videos and downloaded each CSV and MP4. `passes2.mp4` exported 762 frames and `FCB.mp4` exported 797. Every original CSV field matched its respective dashboard baseline, and all dashboard counts matched the exports.
-- The `passes2.mp4` review found 16 correct, zero wrong, one unknown and one unmatched among the same 18 examples. C3 at frame 645 returned to Team A. Adjacent ID breaks relative to matched archived tracks fell from 32 to 3. Coverage was 83.52% (5,075 A, 3,502 B, 1,692 Unknown). One direct team change remained across observations matched to the same archived ID. `FCB.mp4` coverage was 86.51% (7,121 A, 6,025 B, 2,050 Unknown). Coverage measures label assignment. The 18 examples provide a limited check of jersey agreement.
-- On CUDA, prototype preparation took 60.51 seconds for the first clip and 4.05 seconds for the second. Association and classification together took 17.34 seconds and 19.85 seconds respectively. The frame loops completed at 10.95 FPS and 10.17 FPS. Both runs used approximately 643 MiB peak PyTorch allocation.
+- The dashboard and default `scripts/track_video.py` path now call the same processing engine. Each analysis creates fresh BoT-SORT and ball-tracker state, uses sparse optical-flow camera compensation with ReID disabled, and applies the clip-wide SigLIP/UMAP/K-means team prototypes. Detected cuts reset tracker and team-confirmation history while keeping the fitted prototypes. The CLI's `--legacy-analytics` path preserves earlier experimental workflows until cleanup.
+- Candidate V2 people detections use a 0.25 output threshold and a 0.10 tracking-candidate floor; SoccerNet-v3D uses a 0.15 output threshold. The custom ball tracker admits observations at 0.25. People IDs are emitted for players, goalkeepers and referees. Only outfield players receive team assignments; unknown assignments remain possible.
+- Full CUDA runs used the same models, configuration and 0.25/0.15 UI thresholds for both interfaces. Each browser CSV was byte-for-byte identical to its CLI CSV, including per-frame boxes, IDs, team values and ball provenance. The downloaded H.264 browser videos played and decoded at the full source frame count.
+
+| Clip | Frames | Detection instances (player / goalkeeper / referee / ball) | Unique tracks (player / goalkeeper / referee) | Ball tracker observed / predicted | CLI / Streamlit FPS |
+| --- | ---: | --- | --- | --- | ---: |
+| `FCB.mp4` | 797 | 15,196 / 316 / 749 / 564 | 106 / 5 / 38 | 430 / 287 | 8.14 / 8.71 |
+| `passes2.mp4` | 762 | 10,269 / 190 / 695 / 663 | 114 / 4 / 18 | 609 / 115 | 8.07 / 8.53 |
+
+- Both clips reported zero camera cuts, so the full runs did not exercise a real cut. Synthetic tests verify that a cut clears tracking and team confirmation and reconfirms the same teams from retained prototypes. The exported CSV distinguishes selected ball observations, predicted ball positions and unselected detector candidates: FCB had 430 / 287 / 134; `passes2.mp4` had 609 / 115 / 54.
+- The RTX 2060 SUPER reported 643 MiB peak PyTorch allocation and 702 MiB reserved in both interfaces. These values are PyTorch allocator peaks, not total device memory. Processing averaged about 8–9 FPS, below the source rate. Automatic team assignment by majority assigned 25 Team A, 22 Team B and 59 unknown player tracks in FCB, and 21 Team A, 24 Team B and 69 unknown tracks in `passes2.mp4`. These assignments are not accuracy measurements.
+- The dashboard reports detection instances separately from unique person tracks. Team-specific unique track totals use the majority non-unknown assignment across each track; detection charts use each observation's current assignment.
+- Crash-recovery verification passed all 259 automated tests with `.venv\Scripts\python.exe -m unittest discover -s tests -v`, including synthetic shared-engine, CLI and Streamlit integration coverage. `compileall` and `git diff --check` also passed. The CUDA resume checks used disposable synthetic fixtures in temporary directories; no project checkpoint or dataset was changed.
+
+## Historical dashboard team-classification prototype (superseded)
 
 ## Automatic SigLIP teams in the local dashboard
 
@@ -17,7 +27,7 @@ PitchLens has an approved dual-model detection default and a verified local trac
 - On the RTX 2060 SUPER, cold encoder access took 6.337 seconds, team preparation took 59.70 seconds, and the frame loop took 62.43 seconds at 12.77 FPS. The browser run took 133.28 seconds overall. Device-wide GPU memory peaked at 2,694 MiB in 250 ms samples. The focused suite passed 78 tests. Coverage measures how many observations received a label. Ground-truth classification accuracy remains unmeasured.
 - A separate Streamlit rerun on a 36-frame fixture retrieved the warm encoder in 0.20 ms and fitted fresh prototypes in 2.85 seconds.
 
-## Local object detection dashboard
+## Historical local object-detection dashboard prototype (superseded)
 
 - Implemented a local Streamlit page for video upload or configurable samples, independent people and ball thresholds, progress, side-by-side playback, four detection instance counts, three inference-driven charts, and MP4 and CSV downloads. Both the dashboard and the CLI use the shared annotation loop with the existing `final` checkpoints. The dashboard caches the models and encodes silent H.264 with PyAV. [Launch and configuration](../README.md#local-detection-dashboard)
 - Chrome verified an invalid upload, the full `FCB.mp4` upload, progress, chart rendering, actual annotated video playback and both downloads. The RTX 2060 SUPER processed 797 frames at 1920 × 1080 in 63.08 seconds (12.63 processing FPS). The downloaded H.264 video decoded all 797 frames. The CSV contained 16,825 records and matched the dashboard totals of 15,196 players, 316 goalkeepers, 749 referees and 564 balls. All four classes appeared together in 139 frames.

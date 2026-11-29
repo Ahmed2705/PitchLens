@@ -1,12 +1,27 @@
 # PitchLens development instructions
 
-## Scope and authority
+## Objective and approved scope
 
-PitchLens is a solo university project for football video tracking and analysis. Prioritize accuracy, reliability, reproducibility and maintainability over feature count. Keep decisions and code understandable to the developer; avoid unnecessary complexity. The developer owns final project and architectural decisions. ChatGPT is the architect, technical advisor and reviewer; Codex implements and verifies authorized work.
+PitchLens is a solo university project to build an AI-powered football detection and tracking system. Prioritize accuracy, reliability, reproducibility and maintainability. Keep decisions and code understandable to the developer; avoid unnecessary complexity. The developer owns final project and architectural decisions. ChatGPT is the architect, technical advisor and reviewer; Codex implements and verifies authorized work.
 
-Detection, Feature #02 tracking, Feature #03 team classification and Feature #04 camera calibration and 2D pitch mapping are authorized. Goalkeeper team assignment, previously deferred until Feature #04, may be addressed within authorized work. Stop before Feature #05 or any later feature unless explicitly authorized. Optional features require completion, integration and testing of all core features, explicit approval and separate implementation authorization. The core and optional feature lists and approved decisions are in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/PROGRESS.md](docs/PROGRESS.md).
+The approved features are:
 
-Codex may make routine technical decisions, install compatible free dependencies and fix verified issues within authorized scope. Continue through implementation, verification and documentation without routine approval pauses. Ask when a major unresolved decision prevents safe work, changes architecture or expands scope. YOLO26s is the authorized detection architecture; changing it requires developer authorization.
+- Detect players, goalkeepers, referees and the ball.
+- Track people and the ball.
+- Classify teams automatically.
+- Provide both a Streamlit interface and a command-line interface (CLI).
+
+Camera calibration and pitch mapping, speed and distance estimation, possession analysis, pass and shot detection, and heatmaps are removed from the approved product scope. Existing implementations, reports and records may remain during the planned refactoring so reproducibility is preserved. Do not add features outside the approved list without explicit developer authorization.
+
+Approved technology is YOLO26s Candidate V2 and SoccerNet-v3D YOLO11l for detection; BoT-SORT for people tracking; the existing custom ball tracker; SigLIP, UMAP and K-means for team classification; and Streamlit for the interface. Changing these approved choices requires developer authorization.
+
+The Streamlit interface and CLI must use one shared processing engine. Preserve the existing modular project structure and keep the shared processing module under `src/pitchlens/`; do not duplicate core detection, tracking or team-classification processing in the entry points.
+
+## Refactoring strategy
+
+Integrate and verify the shared tracking engine first. After that is verified, remove obsolete feature code and integrations, ByteTrack alternatives, LAB classification, manual assisted classification, and legacy/GSR detection profiles. Before removing code, check its callers and dependencies; preserve reusable components and shared dependencies. Preserve training and evaluation history and artifacts needed for reproducibility. Keep refactoring limited to this strategy and the approved scope.
+
+Codex may make routine technical decisions, install compatible free dependencies and fix verified issues within authorized scope. Continue through implementation, verification and documentation without routine approval pauses. Ask when a major unresolved decision prevents safe work, changes architecture or expands scope. Do not substitute a different detection model without developer authorization.
 
 ## Working practices
 
@@ -17,9 +32,9 @@ Codex may make routine technical decisions, install compatible free dependencies
 
 ## Data, training and evaluation
 
-The project budget is $0, with a cumulative dataset download limit of 2.5 GB (2,500,000,000 bytes), excluding pretrained model weights. The original two detection datasets and the five developer-supplied Foundation Reliability archives are authorized for audit. Dataset acquisition and use beyond approved scope require authorization. Keep SoccerNet Calibration 2023 validation isolated from training. Verify sources, licenses and annotation formats before use. Preserve raw data, document sources, versions, preprocessing, class mappings and split strategies, and check duplicates, annotations and leakage. Keep related frames together where applicable, separate training, validation and test data, and isolate final test data from model selection and tuning. Document limitations.
+The project budget is $0, with a cumulative dataset download limit of 4.5 GB (4,500,000,000 bytes), excluding pretrained model weights. The original two detection datasets and the five developer-supplied Foundation Reliability archives are authorized for audit. Dataset acquisition and use beyond approved scope require authorization. Keep all validation and test splits, including historical SoccerNet Calibration 2023 data, isolated from training. Verify sources, licenses and annotation formats before use. Preserve raw data, document sources, versions, preprocessing, class mappings and split strategies, and check duplicates, annotations and leakage. Keep related frames together where applicable, separate training, validation and test data, and isolate final test data from model selection and tuning. Document limitations.
 
-Use local computation targeting an NVIDIA RTX 2060 SUPER with 8 GB VRAM and main-camera football broadcasts. Local YOLO26s training, evaluation and downloading free pretrained weights are authorized. Preserve weights, checkpoints, configurations and experiment results without silent overwrites. Record configurations, hyperparameters, dataset versions, metrics and seeds. Run a smoke test before full training; avoid unnecessary computation and report hardware limits. The approved mapping, baseline training configuration and historical decisions are in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DETECTION.md](docs/DETECTION.md). Distinguish measured results from estimates, and report uncertainty and unmet targets honestly.
+Use local computation targeting an NVIDIA RTX 2060 SUPER with 8 GB VRAM and main-camera football broadcasts. Local YOLO26s Candidate V2 training, evaluation and downloading free pretrained weights are authorized. Approval of the SoccerNet-v3D YOLO11l model does not by itself authorize additional training or dataset acquisition. Preserve weights, checkpoints, configurations and experiment results without silent overwrites. Record configurations, hyperparameters, dataset versions, metrics and seeds. Run a smoke test before full training; avoid unnecessary computation and report hardware limits. The approved mappings, baseline training configuration and historical decisions are in [docs/DECISIONS.md](docs/DECISIONS.md) and [docs/DETECTION.md](docs/DETECTION.md). Distinguish measured results from estimates, and report uncertainty and unmet targets honestly.
 
 ## Verification and reporting
 

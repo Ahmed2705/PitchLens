@@ -19,6 +19,7 @@ from pitchlens.ball_detector import (
 )
 from pitchlens.detector import CLASS_NAMES, Detection, Detector
 from pitchlens.tracking import Tracker
+from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer, probe_video
 from scripts import track_video
 
 
@@ -169,7 +170,7 @@ class BallTrackingRunnerTests(unittest.TestCase):
         for enable_ball in (False, True):
             with self.subTest(enable_ball=enable_ball), tempfile.TemporaryDirectory() as tmp:
                 output = Path(tmp) / 'sample.mp4'
-                args = ['track_video.py', '--input', 'input.mp4', '--output', str(output),
+                args = ['track_video.py', '--legacy-analytics', '--input', 'input.mp4', '--output', str(output),
                         '--weights', 'general.pt', '--device', 'cpu', '--team-mode', 'color']
                 if enable_ball:
                     args += ['--ball-weights', 'ball.pt']
@@ -219,3 +220,52 @@ class BallTrackingRunnerTests(unittest.TestCase):
                     self.assertNotIn('dedicated_ball', summary)
                     self.assertEqual(balls[0]['xyxy'], list(general_ball.xyxy))
                     self.assertEqual(summary['passes']['likely_successful_passes'], 0)
+
+
+class SharedCliTests(unittest.TestCase):
+    def test_default_cli_writes_shared_tracking_artifacts(self):
+        class StubDetector:
+            device = 'cpu'
+            image_size = 640
+
+            def __init__(self, detections):
+                self.detections = detections
+                self.thresholds = []
+
+            def detect(self, _frame, *, confidence):
+                self.thresholds.append(confidence)
+                return self.detections
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / 'input.mp4'
+            output = root / 'shared.mp4'
+            with opencv_mp4_writer(source, VideoInfo(10., 96, 64, 2)) as writer:
+                for intensity in (20, 40):
+                    writer.write(np.full((64, 96, 3), intensity, dtype=np.uint8))
+            people = StubDetector([
+                Detection((2., 2., 20., 58.), 0, .9),
+                Detection((34., 2., 52., 58.), 1, .9),
+                Detection((68., 2., 86., 58.), 2, .9),
+            ])
+            ball = StubDetector([Detection((45., 38., 51., 44.), 3, .8)])
+            args = ['track_video.py', '--input', str(source), '--output', str(output),
+                    '--siglip-snapshot', str(root / 'missing-siglip'), '--device', 'cpu']
+            with (patch('sys.argv', args),
+                  patch.object(track_video, 'load_video_detectors', return_value=(people, ball)) as load,
+                  redirect_stdout(StringIO()), self.assertLogs(level='WARNING')):
+                track_video.main()
+
+            self.assertTrue(output.is_file())
+            self.assertEqual(probe_video(output).frame_count, 2)
+            self.assertEqual(people.thresholds, [.1, .1])
+            self.assertEqual(ball.thresholds, [.15, .15])
+            load.assert_called_once()
+            self.assertEqual(load.call_args.kwargs['candidate_confidence'], .1)
+            summary = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
+            self.assertEqual(summary['frames'], 2)
+            self.assertEqual(summary['people_tracker'], {
+                'backend': 'BOTSORT', 'gmc_method': 'sparseOptFlow', 'with_reid': False,
+            })
+            self.assertTrue(output.with_suffix('.csv').is_file())
+            self.assertTrue(output.with_suffix('.jsonl').is_file())

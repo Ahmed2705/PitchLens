@@ -5,6 +5,7 @@ from dataclasses import asdict, replace
 import json
 import math
 from pathlib import Path
+import sys
 import time
 
 import cv2
@@ -19,6 +20,8 @@ from pitchlens.pass_detection import PassConfig, PassDetector
 from pitchlens.possession import PossessionAnalytics, PossessionConfig
 from pitchlens.tracking import PEOPLE_TRACKERS, Tracker, TrackingConfig
 from pitchlens.team_classification import TeamClassifier, TeamConfig
+from pitchlens.video_annotation import load_video_detectors, opencv_mp4_writer
+from pitchlens.video_processing import process_video
 
 
 def draw_possession(frame: np.ndarray, result: dict):
@@ -66,7 +69,7 @@ def draw_pass_event(frame: np.ndarray, event: dict, teams: list[dict]):
         cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, .52, (255, 255, 255), 1, cv2.LINE_AA)
 
 
-def main():
+def legacy_main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--input', type=Path, required=True)
     p.add_argument('--output', type=Path, required=True, help='New MP4 path; JSONL and summary use the same stem')
@@ -380,6 +383,114 @@ def main():
         cap.release()
         if writer is not None:
             writer.release()
+
+
+def shared_main():
+    """Run the approved shared detection, tracking and team-classification engine."""
+    parser = argparse.ArgumentParser(
+        description='Run the shared PitchLens video processing engine.',
+        epilog='The retained experimental pipeline is available with --legacy-analytics.',
+    )
+    parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--output', type=Path, required=True, help='New annotated MP4 path')
+    parser.add_argument('--config', type=Path,
+                        default=Path(__file__).resolve().parents[1] / 'configs' / 'tracking.json')
+    parser.add_argument('--storage-root', type=Path, help='Override the configured external model directory')
+    parser.add_argument('--siglip-snapshot', type=Path, help='Local pretrained SigLIP snapshot directory')
+    parser.add_argument('--people-confidence', type=float, help='Override the final people output threshold')
+    parser.add_argument('--ball-confidence', type=float, help='Override the final ball detection threshold')
+    parser.add_argument('--device', choices=('auto', 'cpu', 'cuda'), default='auto')
+    parser.add_argument('--max-frames', type=int, default=None, help='Optional limit for a short smoke check')
+    args = parser.parse_args()
+
+    if args.output.suffix.lower() != '.mp4':
+        parser.error('--output must be an MP4 path')
+    if not args.output.parent.is_dir():
+        parser.error('Output directory must exist')
+    try:
+        config = TrackingConfig(**json.loads(args.config.read_text(encoding='utf-8-sig')))
+    except (OSError, TypeError, ValueError) as exc:
+        parser.error(f'Invalid tracking configuration ({args.config}): {exc}')
+    if config.people_tracker != 'botsort':
+        parser.error('The shared engine requires BoT-SORT. Use --legacy-analytics for ByteTrack experiments.')
+
+    csv_path = args.output.with_suffix('.csv')
+    jsonl_path = args.output.with_suffix('.jsonl')
+    summary_path = args.output.with_suffix('.json')
+    output_paths = (args.output, csv_path, jsonl_path, summary_path)
+    if any(path.exists() for path in output_paths):
+        raise FileExistsError('Output video or sidecar already exists')
+    if args.input.expanduser().resolve() in (path.resolve() for path in output_paths):
+        raise ValueError('Output paths must not overwrite the input video')
+
+    detection = video_detection_settings(argparse.Namespace(
+        detector_profile='final', weights=None, storage_root=args.storage_root,
+        people_image_size=None, people_confidence=args.people_confidence,
+        ball_weights=None, ball_config=None,
+    ))
+    people_confidence = detection.people_confidence
+    if args.ball_confidence is None:
+        ball_confidence = detection.ball_config.confidence if detection.ball_config is not None else config.ball_confidence
+    else:
+        ball_confidence = args.ball_confidence
+    candidate_confidence = min(config.person_low, people_confidence)
+    people_detector, ball_detector = load_video_detectors(
+        detection, args.device, candidate_confidence=candidate_confidence,
+    )
+    if ball_detector is None:
+        parser.error('The shared engine requires the configured SoccerNet-v3D ball detector.')
+
+    if args.siglip_snapshot is not None:
+        team_snapshot = args.siglip_snapshot.expanduser().resolve()
+    else:
+        storage_root = args.storage_root or Path(
+            json.loads(DETECTION_CONFIG.read_text(encoding='utf-8-sig'))['storage_root']
+        )
+        team_snapshot = (storage_root.expanduser() / 'models' / 'pretrained' / 'siglip-base-patch16-224').resolve()
+
+    with args.output.open('xb'):
+        pass
+
+    def report_progress(done: int, total: int) -> None:
+        if done == 1 or done % 100 == 0 or (total and done == total):
+            suffix = f' of {total:,}' if total else ''
+            print(f'Processed {done:,}{suffix} frames')
+
+    summary = process_video(
+        args.input, people_detector, ball_detector,
+        lambda info: opencv_mp4_writer(args.output, info),
+        csv_path=csv_path, jsonl_path=jsonl_path,
+        people_confidence=people_confidence, ball_confidence=ball_confidence,
+        tracking_config=config, team_snapshot=team_snapshot, max_frames=args.max_frames,
+        progress=report_progress,
+        team_progress=lambda message: print(message),
+        require_even_dimensions=True,
+    )
+    report = asdict(summary)
+    report.update(
+        input=str(args.input.resolve()),
+        detection={
+            'profile': detection.profile,
+            'people_weights': str(detection.people_weights),
+            'people_image_size': detection.people_image_size,
+            'people_confidence': people_confidence,
+            'people_candidate_confidence': candidate_confidence,
+            'ball_weights': str(detection.ball_weights),
+            'ball_confidence': ball_confidence,
+        },
+        outputs={'video': str(args.output), 'csv': str(csv_path), 'jsonl': str(jsonl_path)},
+    )
+    with summary_path.open('x', encoding='utf-8') as file:
+        json.dump(report, file, indent=2, allow_nan=False)
+    print(json.dumps(report, indent=2, allow_nan=False))
+
+
+def main():
+    if '--legacy-analytics' in sys.argv[1:]:
+        sys.argv = [sys.argv[0], *(argument for argument in sys.argv[1:] if argument != '--legacy-analytics')]
+        legacy_main()
+        return
+    shared_main()
 
 
 if __name__ == '__main__':

@@ -68,10 +68,16 @@ def _draw_label(frame: np.ndarray, text: str, origin: tuple[int, int], color: tu
         cv2.putText(frame, rest, (x + width + 10, y), font, scale, color, 1)
 
 
-def load_video_detectors(settings: VideoDetectionSettings, device: str) -> tuple[Detector, BallDetector | None]:
+def load_video_detectors(
+    settings: VideoDetectionSettings,
+    device: str,
+    *,
+    candidate_confidence: float | None = None,
+) -> tuple[Detector, BallDetector | None]:
     dedicated = settings.ball_weights is not None
     people = Detector(settings.people_weights, image_size=settings.people_image_size,
-                      confidence=settings.people_confidence, device=device, people_only=dedicated)
+                      confidence=settings.people_confidence, candidate_confidence=candidate_confidence,
+                      device=device, people_only=dedicated)
     ball = BallDetector(settings.ball_weights, settings.ball_config, device=device) if dedicated else None
     return people, ball
 

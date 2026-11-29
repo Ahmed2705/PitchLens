@@ -1,0 +1,362 @@
+"""Shared detection, tracking, team assignment and video export pipeline."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Callable
+from contextlib import ExitStack
+import csv
+from dataclasses import asdict, dataclass
+import json
+import logging
+import math
+from pathlib import Path
+from time import perf_counter
+
+import cv2
+import numpy as np
+import torch
+
+from pitchlens.automatic_team import (
+    AutomaticTeamClassifier,
+    load_automatic_team_encoder,
+    prepare_automatic_teams,
+)
+from pitchlens.ball_detector import BallDetector, combine_detections
+from pitchlens.detector import BALL_CLASS_ID, CLASS_NAMES, Detector
+from pitchlens.tracking import FrameTracks, Track, Tracker, TrackingConfig
+from pitchlens.video_annotation import VideoInfo, WriterFactory, open_video
+
+CSV_FIELDS = (
+    'frame_index', 'timestamp_seconds', 'segment', 'camera_cut', 'class_name', 'confidence',
+    'x1', 'y1', 'x2', 'y2', 'track_id', 'team', 'observed', 'tracking_provenance', 'detection_counted',
+)
+TEAM_COLORS = {1: (255, 120, 0), 2: (220, 0, 220), None: (180, 180, 180)}
+CLASS_COLORS = ((164, 230, 86), (128, 200, 255), (102, 199, 245), (250, 135, 175))
+BALL_OBSERVED_COLOR = (0, 255, 0)
+BALL_PREDICTED_COLOR = (0, 140, 255)
+
+ProgressCallback = Callable[[int, int], None]
+TeamProgressCallback = Callable[[str], None]
+EncoderLoader = Callable[[Path, str], object]
+TeamPreparer = Callable[..., AutomaticTeamClassifier]
+
+
+@dataclass(frozen=True)
+class ProcessingSummary:
+    source: VideoInfo
+    frames: int
+    elapsed_seconds: float
+    detections: dict[str, int]
+    people_candidates_below_output_confidence: int
+    unique_tracks: dict[str, int]
+    ball_observed_frames: int
+    ball_predicted_frames: int
+    ball_tracking_segments: int
+    camera_cuts: int
+    tracking_config: TrackingConfig
+    people_tracker: dict[str, object]
+    team_setup_seconds: float
+    team_encoder_seconds: float
+    team_assignment_seconds: float
+    team_sample_count: int
+    team_cluster_sizes: tuple[int, ...]
+    team_warning: str | None
+    device: str
+    cuda_peak_allocated_bytes: int | None
+    cuda_peak_reserved_bytes: int | None
+
+    @property
+    def processing_fps(self) -> float:
+        return self.frames / self.elapsed_seconds if self.elapsed_seconds > 0 else 0.0
+
+
+def _validate_confidence(name: str, value: float) -> None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or not 0 <= value <= 1:
+        raise ValueError(f'{name} must be finite and between 0 and 1')
+
+
+def _tracking_provenance(track: Track | None, class_id: int, people_backend: str) -> str:
+    if track is None:
+        return 'botsort_unmatched_detection' if class_id != BALL_CLASS_ID else 'custom_ball_unselected_detection'
+    if class_id == BALL_CLASS_ID:
+        return 'custom_single_ball_tracker_observed' if track.observed else 'custom_single_ball_tracker_predicted'
+    return f'{people_backend}_observed'
+
+
+def _draw_tracks(frame: np.ndarray, tracked: FrameTracks, assignments: list[int | None]) -> None:
+    for start, end in zip(tracked.ball_trajectory, tracked.ball_trajectory[1:]):
+        color = BALL_OBSERVED_COLOR if start[2] and end[2] else BALL_PREDICTED_COLOR
+        cv2.line(frame, (round(start[0]), round(start[1])), (round(end[0]), round(end[1])), color, 2, cv2.LINE_AA)
+
+    for track, team in zip(tracked.tracks, assignments, strict=True):
+        x1, y1, x2, y2 = map(round, track.xyxy)
+        if track.class_id == BALL_CLASS_ID:
+            color = BALL_OBSERVED_COLOR if track.observed else BALL_PREDICTED_COLOR
+            state = 'observed' if track.observed else 'predicted'
+            label = f'Ball {state}'
+        elif track.class_id in (0, 1):
+            color = TEAM_COLORS.get(team, TEAM_COLORS[None])
+            team_name = {1: 'Team A', 2: 'Team B'}.get(team, 'Unknown')
+            label = f'{CLASS_NAMES[track.class_id].title()} #{track.track_id} {team_name}'
+            if track.confidence is not None:
+                label += f' {track.confidence:.2f}'
+        else:
+            color = CLASS_COLORS[track.class_id]
+            label = f'{CLASS_NAMES[track.class_id].title()} #{track.track_id}'
+            if track.confidence is not None:
+                label += f' {track.confidence:.2f}'
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+        cv2.putText(frame, label, (x1, max(15, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX, .45, color, 1, cv2.LINE_AA)
+
+
+def _track_rows(
+    frame_index: int,
+    timestamp: float,
+    tracked: FrameTracks,
+    detections,
+    tracker: Tracker,
+    assignments: list[int | None],
+    people_confidence: float,
+    ball_confidence: float,
+    people_backend: str,
+) -> list[tuple]:
+    by_detection: dict[int, Track] = {}
+    team_by_detection: dict[int, int | None] = {}
+    for track, team in zip(tracked.tracks, assignments, strict=True):
+        if track.track_id is not None:
+            detection_index = tracker.detection_indices.get((track.class_id, track.track_id))
+            if detection_index is not None:
+                by_detection[detection_index] = track
+                team_by_detection[detection_index] = team
+        elif track.class_id == BALL_CLASS_ID and track.observed and tracker.ball_detection_index is not None:
+            by_detection[tracker.ball_detection_index] = track
+            team_by_detection[tracker.ball_detection_index] = team
+
+    rows = []
+    for index, detection in enumerate(detections):
+        track = by_detection.get(index)
+        team = team_by_detection.get(index)
+        box = track.xyxy if track is not None else detection.xyxy
+        confidence = track.confidence if track is not None else detection.confidence
+        counted = detection.confidence >= (ball_confidence if detection.class_id == BALL_CLASS_ID else people_confidence)
+        provenance = _tracking_provenance(track, detection.class_id, people_backend)
+        track_id = track.track_id if track is not None else None
+        rows.append((frame_index, timestamp, tracked.segment, int(tracked.camera_cut),
+                     CLASS_NAMES[detection.class_id], confidence, *box, track_id if track_id is not None else '',
+                     team if team is not None else '', 1, provenance, int(counted)))
+
+    represented = set(by_detection.values())
+    for track, team in zip(tracked.tracks, assignments, strict=True):
+        if track in represented:
+            continue
+        provenance = _tracking_provenance(track, track.class_id, people_backend)
+        confidence = track.confidence if track.confidence is not None else ''
+        rows.append((frame_index, timestamp, tracked.segment, int(tracked.camera_cut),
+                     CLASS_NAMES[track.class_id], confidence, *track.xyxy,
+                     track.track_id if track.track_id is not None else '',
+                     team if team is not None else '', int(track.observed), provenance,
+                     int(track.observed and (track.confidence or 0) >=
+                         (ball_confidence if track.class_id == BALL_CLASS_ID else people_confidence))))
+
+    return rows
+
+
+def process_video(
+    source: Path,
+    people_detector: Detector,
+    ball_detector: BallDetector | None,
+    output_writer: WriterFactory,
+    *,
+    original_writer: WriterFactory | None = None,
+    csv_path: Path,
+    jsonl_path: Path | None = None,
+    people_confidence: float,
+    ball_confidence: float,
+    tracking_config: TrackingConfig | None = None,
+    team_snapshot: Path | None = None,
+    max_frames: int | None = None,
+    progress: ProgressCallback | None = None,
+    team_progress: TeamProgressCallback | None = None,
+    load_team_encoder: EncoderLoader | None = None,
+    team_preparer: TeamPreparer | None = None,
+    require_even_dimensions: bool = False,
+) -> ProcessingSummary:
+    """Process a video with fresh tracking/team state and write shared artifacts."""
+    _validate_confidence('people_confidence', people_confidence)
+    _validate_confidence('ball_confidence', ball_confidence)
+    config = tracking_config or TrackingConfig()
+    load_team_encoder = load_team_encoder or load_automatic_team_encoder
+    team_preparer = team_preparer or prepare_automatic_teams
+    if config.people_tracker != 'botsort':
+        raise ValueError('The shared processing engine requires BoT-SORT for people tracking.')
+    if max_frames is not None and (isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 1):
+        raise ValueError('max_frames must be a positive integer')
+
+    source = Path(source).expanduser().resolve()
+    csv_path = Path(csv_path).expanduser().resolve()
+    if source == csv_path or (jsonl_path is not None and source == Path(jsonl_path).expanduser().resolve()):
+        raise ValueError('Output sidecars must not overwrite the input video.')
+    if jsonl_path is not None:
+        jsonl_path = Path(jsonl_path).expanduser().resolve()
+        if jsonl_path == csv_path:
+            raise ValueError('CSV and JSONL outputs must use different paths.')
+
+    team_warning = None
+    team_setup_seconds = 0.0
+    encoder_seconds = 0.0
+    team_classifier: AutomaticTeamClassifier | None = None
+    team_encoder = None
+    detection_counts: Counter[str] = Counter(dict.fromkeys(CLASS_NAMES, 0))
+    unique_tracks: dict[str, set[tuple[int, int, int]]] = {name: set() for name in CLASS_NAMES[:-1]}
+    frames = camera_cuts = ball_observed_frames = ball_predicted_frames = ball_tracking_segments = 0
+    last_ball_active = False
+    last_ball_segment = -1
+    team_assignment_seconds = 0.0
+    recovery_candidates = 0
+
+    with open_video(source) as (capture, info):
+        if require_even_dimensions and (info.width % 2 or info.height % 2):
+            raise ValueError('Video dimensions must be even for MP4 output.')
+        tracker = Tracker(info.fps, config)
+        if people_detector.device.startswith('cuda') and torch.cuda.is_available():
+            torch.cuda.init()
+            torch.cuda.reset_peak_memory_stats(people_detector.device)
+
+        setup_start = perf_counter()
+        if team_snapshot is not None:
+            try:
+                if team_progress:
+                    team_progress('Loading SigLIP encoder…')
+                encoder_start = perf_counter()
+                team_encoder = load_team_encoder(team_snapshot, people_detector.device)
+                encoder_seconds = perf_counter() - encoder_start
+                if team_progress:
+                    team_progress('Fitting Teams…')
+                team_classifier = team_preparer(
+                    source, people_detector, team_snapshot, max_frames, encoder=team_encoder,
+                )
+            except Exception as exc:
+                team_warning = f'Team setup failed. Players will be marked Unknown. {exc}'
+                logging.warning('PitchLens team setup failed', exc_info=True)
+        team_setup_seconds = perf_counter() - setup_start
+
+        with ExitStack() as resources:
+            csv_file = resources.enter_context(csv_path.open('x', encoding='utf-8', newline=''))
+            csv_writer = csv.writer(csv_file)
+            csv_writer.writerow(CSV_FIELDS)
+            jsonl_file = resources.enter_context(jsonl_path.open('x', encoding='utf-8')) if jsonl_path else None
+            video_writer = resources.enter_context(output_writer(info))
+            original_video_writer = resources.enter_context(original_writer(info)) if original_writer else None
+            processing_start = perf_counter()
+            while max_frames is None or frames < max_frames:
+                ok, frame = capture.read()
+                if not ok:
+                    break
+                if original_video_writer is not None:
+                    original_video_writer.write(frame)
+
+                candidate_confidence = min(config.person_low, people_confidence)
+                people = people_detector.detect(frame, confidence=candidate_confidence)
+                balls = ball_detector.detect(frame, confidence=ball_confidence) if ball_detector is not None else None
+                detections = combine_detections(people, balls)
+                for detection in detections:
+                    if detection.class_id == BALL_CLASS_ID:
+                        if detection.confidence >= ball_confidence:
+                            detection_counts[CLASS_NAMES[detection.class_id]] += 1
+                    elif detection.confidence >= people_confidence:
+                        detection_counts[CLASS_NAMES[detection.class_id]] += 1
+                    elif detection.class_id in range(BALL_CLASS_ID):
+                        recovery_candidates += 1
+
+                tracked = tracker.update(frame, detections)
+                assignments: list[int | None] = [None] * len(tracked.tracks)
+                if team_classifier is not None:
+                    try:
+                        team_start = perf_counter()
+                        assignments = team_classifier.update(frame, tracked)
+                        team_assignment_seconds += perf_counter() - team_start
+                    except Exception as exc:
+                        team_warning = f'Team assignment stopped at frame {frames + 1:,}. Remaining players are Unknown. {exc}'
+                        logging.warning('PitchLens team assignment failed on frame %s', frames + 1, exc_info=True)
+                        team_classifier = None
+
+                for track in tracked.tracks:
+                    if track.class_id in range(BALL_CLASS_ID) and track.track_id is not None:
+                        unique_tracks[CLASS_NAMES[track.class_id]].add((tracked.segment, track.class_id, track.track_id))
+                ball_tracks = [track for track in tracked.tracks if track.class_id == BALL_CLASS_ID]
+                ball_active = bool(ball_tracks)
+                if ball_active and (not last_ball_active or last_ball_segment != tracked.segment):
+                    ball_tracking_segments += 1
+                last_ball_active = ball_active
+                last_ball_segment = tracked.segment
+                ball_observed_frames += sum(track.observed for track in ball_tracks)
+                ball_predicted_frames += sum(not track.observed for track in ball_tracks)
+                camera_cuts += int(tracked.camera_cut)
+
+                timestamp = frames / info.fps
+                csv_writer.writerows(_track_rows(
+                    frames, timestamp, tracked, detections, tracker, assignments,
+                    people_confidence, ball_confidence, config.people_tracker,
+                ))
+                if jsonl_file is not None:
+                    track_rows = []
+                    for track, team in zip(tracked.tracks, assignments, strict=True):
+                        row = asdict(track)
+                        row['team'] = team
+                        row['tracking_provenance'] = _tracking_provenance(track, track.class_id, config.people_tracker)
+                        track_rows.append(row)
+                    record = {
+                        'frame_index': tracked.frame_index,
+                        'segment': tracked.segment,
+                        'camera_cut': tracked.camera_cut,
+                        'tracks': track_rows,
+                        'ball_trajectory': tracked.ball_trajectory,
+                        'ball_observation_ambiguous': tracked.ball_observation_ambiguous,
+                    }
+                    jsonl_file.write(json.dumps(record, allow_nan=False) + '\n')
+
+                _draw_tracks(frame, tracked, assignments)
+                video_writer.write(frame)
+                frames += 1
+                if progress is not None:
+                    progress(frames, info.frame_count)
+
+            elapsed = perf_counter() - processing_start
+            if frames < 1:
+                raise ValueError('No frames decoded from this video.')
+
+    people_tracker = tracker.people[0]
+    tracker_summary = {
+        'backend': type(people_tracker).__name__,
+        'gmc_method': getattr(people_tracker.args, 'gmc_method', None),
+        'with_reid': getattr(people_tracker.args, 'with_reid', False),
+    }
+    cuda_allocated = cuda_reserved = None
+    if people_detector.device.startswith('cuda') and torch.cuda.is_available():
+        cuda_allocated = int(torch.cuda.max_memory_allocated(people_detector.device))
+        cuda_reserved = int(torch.cuda.max_memory_reserved(people_detector.device))
+
+    return ProcessingSummary(
+        source=info,
+        frames=frames,
+        elapsed_seconds=elapsed,
+        detections=dict(detection_counts),
+        people_candidates_below_output_confidence=recovery_candidates,
+        unique_tracks={name: len(values) for name, values in unique_tracks.items()},
+        ball_observed_frames=ball_observed_frames,
+        ball_predicted_frames=ball_predicted_frames,
+        ball_tracking_segments=ball_tracking_segments,
+        camera_cuts=camera_cuts,
+        tracking_config=config,
+        people_tracker=tracker_summary,
+        team_setup_seconds=team_setup_seconds,
+        team_encoder_seconds=encoder_seconds,
+        team_assignment_seconds=team_assignment_seconds,
+        team_sample_count=team_classifier.sample_count if team_classifier is not None else 0,
+        team_cluster_sizes=team_classifier.cluster_sizes if team_classifier is not None else (),
+        team_warning=team_warning,
+        device=people_detector.device,
+        cuda_peak_allocated_bytes=cuda_allocated,
+        cuda_peak_reserved_bytes=cuda_reserved,
+    )

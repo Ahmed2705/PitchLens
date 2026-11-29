@@ -1,34 +1,28 @@
 # PitchLens
 
-PitchLens is a solo university project for AI-powered football tracking and match analysis. It aims to turn match footage into player, team, and match statistics using computer vision and machine learning.
+PitchLens is a solo university project for an AI-powered football detection and tracking system.
 
 ## Project objectives
 
-- Detect and track the people and ball in match footage.
-- Map movement onto a 2D pitch to measure player activity and identify match events.
-- Present the resulting statistics and visualizations in an interactive dashboard.
-- Make experiments and evaluation reproducible within the scope of a solo university project.
+- Detect players, goalkeepers, referees and the ball in football footage.
+- Track people and the ball, and classify teams automatically.
+- Provide a Streamlit interface and a command-line interface (CLI) over one shared video processing engine.
+- Keep experiments and evaluations reproducible within the scope of a solo university project.
 
 ## Approved core features
 
 1. Player, goalkeeper, referee and ball detection
-2. Player and ball tracking
+2. People and ball tracking
 3. Automatic team classification
-4. Camera calibration and 2D pitch mapping
-5. Player speed and distance covered
-6. Ball possession analysis
-7. Automatic pass detection
-8. Automatic shot detection
-9. Player and team heatmaps
-10. Interactive analytics dashboard
+4. Streamlit interface and CLI
 
 ## Development status
 
-The object detection baseline has been trained and evaluated on held-out broadcast frames, tested on CPU and CUDA, and checked on one unlabelled video. Several provisional accuracy targets remain unmet; broader video verification remains outstanding. See the [progress tracker](docs/PROGRESS.md) and [detection results](docs/DETECTION.md) before using the model.
+The project uses YOLO26s Candidate V2 for people and SoccerNet-v3D YOLO11l for ball detection, with BoT-SORT, the existing custom single-ball tracker, and automatic SigLIP/UMAP/K-means team classification. See the [progress tracker](docs/PROGRESS.md), [tracking guide](docs/TRACKING.md) and [detection results](docs/DETECTION.md) for verification and limitations.
 
 ## Preliminary technology stack
 
-Python 3.13, PyTorch 2.11.0, TorchVision 0.26.0, Ultralytics YOLO26s, NumPy and OpenCV are used for the authorized detection work. Tracking uses ByteTrack and the LAP assignment solver. Feature #04 camera calibration and 2D pitch mapping is authorized; later features require authorization.
+The approved technology is YOLO26s Candidate V2 and SoccerNet-v3D YOLO11l, BoT-SORT for people tracking, the existing custom ball tracker, SigLIP with UMAP and K-means for team classification, Streamlit, Python, PyTorch, Ultralytics, NumPy and OpenCV. Streamlit and CLI processing is shared through `src/pitchlens/video_processing.py`.
 
 ## Preliminary environment setup
 
@@ -77,9 +71,11 @@ From the repository root, install the dashboard and team-classification extras i
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-Open `http://127.0.0.1:8501`, upload a short MP4, AVI or MOV, or choose a sample, then click **Run Analysis**. The app uses the `final` profile and automatically selects CUDA when available. Its default confidences are 0.25 for people and 0.15 for the ball. Downloads include a silent H.264 MP4 and a CSV with one row per detection, zero-based frame indices, timestamps in seconds, and original-frame pixel coordinates.
+Open `http://127.0.0.1:8501`, upload an MP4, AVI or MOV, or choose a sample, then click **Run Analysis**. The app uses the `final` profile and automatically falls back to CPU when CUDA is unavailable. The default output thresholds are 0.25 for people and 0.15 for the ball; the people tracker also receives candidates down to the configured 0.10 low threshold. BoT-SORT uses sparse optical-flow camera motion compensation, with ReID disabled. Downloads include a silent H.264 MP4 and a CSV with zero-based frame indices, timestamps, frame-space boxes, IDs, team labels and tracking provenance.
 
-The dashboard fits two clip-wide team prototypes using the existing offline SigLIP snapshot, UMAP and K-means. Player-only BoT-SORT association uses sparse optical-flow camera compensation to supply the temporary IDs needed for confirmation. Blue represents Team A, magenta represents Team B, and gray represents Unknown. The CSV's `team` column uses `1` for A, `2` for B, and an empty value for unknown players and other detection classes. Team totals count player detection instances across frames. A camera cut clears player associations and team confirmation while keeping the clip's team prototypes.
+The dashboard and CLI use the same full tracking engine for players, goalkeepers, referees and the ball. It fits two clip-wide team prototypes using the existing offline SigLIP snapshot, UMAP and K-means. A camera cut resets tracking and team confirmation while preserving those clip-wide prototypes. Blue represents Team A, magenta represents Team B, and gray represents unknown people. Only players receive an automatic team label; goalkeepers and referees remain unassigned. Observed balls are green and predicted ball positions are orange.
+
+The CSV distinguishes detector instance counts from unique track counts in the interface. Team-specific unique player counts use the majority non-unknown team assigned to each track; detection charts count each observation's current team. Each observation row includes the frame index and timestamp, class, confidence, bounding box, `track_id` (blank when no people ID applies), `team` (`1` for A, `2` for B, blank for unknown), `observed` (`1` for detector observations, `0` for predicted ball positions), `tracking_provenance`, and `detection_counted` (whether the row contributes to the selected detection threshold). Ball provenance distinguishes selected tracker observations, unselected detector candidates and predicted positions. The ball tracker remains a single-ball predictor and does not claim a persistent person-style ID.
 
 The sample directory defaults to `E:\PitchLensStorage\footage` when available. To use different locations, set either variable before starting the app:
 
@@ -88,7 +84,20 @@ $env:PITCHLENS_SAMPLE_DIR = 'C:\path\to\samples'
 $env:PITCHLENS_STORAGE_ROOT = 'C:\path\to\PitchLensStorage'
 ```
 
-`PITCHLENS_STORAGE_ROOT` overrides external checkpoint storage and the default sample directory. The team snapshot is loaded from `models/pretrained/siglip-base-patch16-224` under that root. If team setup or inference fails, the dashboard reports the error and continues detection and export with unknown teams for affected players. `PITCHLENS_SAMPLE_DIR` overrides only the sample directory. Uploads work without a sample directory. Input support depends on the installed decoder. The app exports at a constant frame rate using the source's reported FPS. The browser preview may use a silent re-encode for input formats that cannot play directly. Statistics count detection instances across frames. The original command-line annotator remains available.
+`PITCHLENS_STORAGE_ROOT` overrides external checkpoint storage and the default sample directory. The team snapshot is loaded from `models/pretrained/siglip-base-patch16-224` under that root. If team setup or inference fails, the dashboard reports the error and continues detection and export with unknown teams. `PITCHLENS_SAMPLE_DIR` overrides only the sample directory. Uploads work without a sample directory. Input support depends on the installed decoder. The app exports at the source's reported frame rate; the browser preview may use a silent re-encode for incompatible input formats. The original detection-only annotator remains available.
+
+## Shared tracking CLI
+
+Run the same processing engine from PowerShell. By default it uses the final people and ball checkpoints, the tracking configuration and automatic team classification. It writes an annotated MP4 and same-stem CSV, JSONL and summary JSON files without overwriting existing outputs.
+
+```powershell
+.\.venv\Scripts\python.exe scripts\track_video.py `
+  --input 'E:\PitchLensStorage\footage\passes2.mp4' `
+  --output 'E:\PitchLensStorage\outputs\passes2-shared.mp4' `
+  --device auto
+```
+
+Use `--config`, `--storage-root`, `--siglip-snapshot`, `--people-confidence`, `--ball-confidence` or `--max-frames` to configure a run. `--device auto` uses CUDA when available and otherwise uses CPU. The retained pre-refactor CLI, including experimental analytics and alternate profiles, can be invoked explicitly with `--legacy-analytics`; it does not use the shared engine.
 
 ## Repository layout
 
@@ -106,4 +115,4 @@ $env:PITCHLENS_STORAGE_ROOT = 'C:\path\to\PitchLensStorage'
 
 ## Development approach
 
-Experimental team classification is implemented. Feature #04 adds opt-in camera calibration and 2D pitch mapping for local evaluation. See the [calibration guide](docs/CALIBRATION.md) and [tracking usage and limitations](docs/TRACKING.md). The project prioritizes accuracy, reliability, and reproducibility, including documented dataset splits and experiment settings. Decisions are recorded in the [technical decision record](docs/DECISIONS.md), and the detection data workflow is in [DETECTION.md](docs/DETECTION.md).
+Historical calibration, movement, possession, pass and heatmap work remains documented for reproducibility but is outside the approved product scope. The project prioritizes accuracy, reliability and reproducibility, including documented dataset splits and experiment settings. Decisions are recorded in the [technical decision record](docs/DECISIONS.md), and the detection workflow and limitations are in [DETECTION.md](docs/DETECTION.md).

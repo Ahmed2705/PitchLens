@@ -132,7 +132,8 @@ class AutomaticTeamTests(unittest.TestCase):
                  Detection((180., 20., 185., 25.), 3, .9)]
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / 'test.mp4'
-            argv = ['track_video.py', '--input', 'fixture.mp4', '--output', str(output), '--weights', 'fixture.pt']
+            argv = ['track_video.py', '--legacy-analytics', '--input', 'fixture.mp4', '--output', str(output),
+                    '--weights', 'fixture.pt']
             with (patch('sys.argv', argv), patch.object(track_video, 'Detector') as detector,
                   patch.object(track_video.cv2, 'VideoCapture') as capture, patch.object(track_video.cv2, 'VideoWriter'),
                   patch('pitchlens.automatic_team.prepare_automatic_teams', return_value=classifier) as fit,

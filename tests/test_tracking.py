@@ -112,6 +112,17 @@ class TrackingTests(unittest.TestCase):
             self.assertIs(call.args[0], self.frame)
         self.assertEqual(motion.call_args.args[1].shape, (0, 4))
 
+    def test_tracker_retains_detection_indexes_for_shared_exports(self):
+        detections = [det(10), det(60, 1), det(110, 2), det(150, 3)]
+        result = self.tracker.update(self.frame, detections)
+        self.assertEqual({track.class_id for track in result.tracks}, {0, 1, 2, 3})
+        for track in result.tracks:
+            if track.class_id == 3:
+                self.assertTrue(track.observed)
+                self.assertEqual(self.tracker.ball_detection_index, 3)
+            else:
+                self.assertEqual(self.tracker.detection_indices[(track.class_id, track.track_id)], track.class_id)
+
     def test_explicit_bytetrack_fallback_preserves_recovery(self):
         fallback = Tracker(10, TrackingConfig(people_tracker='bytetrack'))
         for person_tracker in fallback.people:
