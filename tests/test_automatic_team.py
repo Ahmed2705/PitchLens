@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
+from pitchlens import automatic_team, siglip_encoder
 from pitchlens.automatic_team import (
     AutomaticTeamClassifier, AutomaticTeamConfig, fit_crops, player_crop, prepare_automatic_teams,
 )
@@ -111,6 +112,24 @@ class AutomaticTeamTests(unittest.TestCase):
                                             encoder=encoder, confidence=.60)
                 constructor.assert_not_called()
 
+    def test_loader_uses_extracted_encoder_and_preserves_initialization_error(self):
+        self.assertIs(automatic_team.SiglipEncoder, siglip_encoder.SiglipEncoder)
+        self.assertIs(automatic_team.normalized, siglip_encoder.normalized)
+        with tempfile.TemporaryDirectory() as temp:
+            snapshot = Path(temp)
+            for name in ('config.json', 'preprocessor_config.json', 'model.safetensors'):
+                (snapshot / name).touch()
+            with patch.object(automatic_team, 'SiglipEncoder') as constructor:
+                encoder = automatic_team.load_automatic_team_encoder(snapshot, 'cpu')
+                self.assertIs(encoder, constructor.return_value)
+                constructor.assert_called_once_with(snapshot.resolve(), 'cpu', batch_size=8, mean_pool=True)
+
+                error = ValueError('invalid model weights')
+                constructor.side_effect = error
+                with self.assertRaisesRegex(RuntimeError, 'Cannot initialize SigLIP.*invalid model weights') as raised:
+                    automatic_team.load_automatic_team_encoder(snapshot, 'cpu')
+                self.assertIs(raised.exception.__cause__, error)
+
     def test_default_confirmation_retains_prototypes_across_two_cuts(self):
         cfg = AutomaticTeamConfig()
         self.assertEqual((cfg.min_detection_confidence, cfg.min_similarity, cfg.min_margin,
@@ -155,4 +174,5 @@ class AutomaticTeamTests(unittest.TestCase):
         self.assertEqual({track['class_id'] for track in row['tracks']}, {0, 3})
         self.assertTrue({'possession', 'passes', 'ball_trajectory'} <= row.keys())
         self.assertEqual(summary['team_mode'], 'automatic')
+        self.assertIsNone(summary['team_references'])
         self.assertEqual(summary['team_classifier']['backend'], 'siglip')

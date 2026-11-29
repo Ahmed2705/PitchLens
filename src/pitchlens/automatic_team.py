@@ -6,8 +6,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from pitchlens.assisted_team import SiglipEncoder, normalized
 from pitchlens.detector import Detection, Detector
+from pitchlens.siglip_encoder import SiglipEncoder, normalized
 from pitchlens.tracking import FrameTracks
 
 
