@@ -1,5 +1,7 @@
 # Player speed and observed distance
 
+The tracking-runner options and outputs below describe the historical CLI preserved at commit `1368674`.
+
 Feature #05 runs automatically in `scripts.track_video` when pitch mapping is enabled with `--pitch-weights`. Add `--movement-config PATH` to override the default settings with a JSON object. The tracking-only invocation keeps its existing output. The pitch-enabled runner adds movement fields to its usual JSONL and summary JSON, and displays current speed beside a player or goalkeeper only while a speed estimate is available.
 
 ## Calculation and coverage

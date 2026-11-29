@@ -77,12 +77,12 @@ def _validate_confidence(name: str, value: float) -> None:
         raise ValueError(f'{name} must be finite and between 0 and 1')
 
 
-def _tracking_provenance(track: Track | None, class_id: int, people_backend: str) -> str:
+def _tracking_provenance(track: Track | None, class_id: int) -> str:
     if track is None:
         return 'botsort_unmatched_detection' if class_id != BALL_CLASS_ID else 'custom_ball_unselected_detection'
     if class_id == BALL_CLASS_ID:
         return 'custom_single_ball_tracker_observed' if track.observed else 'custom_single_ball_tracker_predicted'
-    return f'{people_backend}_observed'
+    return 'botsort_observed'
 
 
 def _draw_tracks(
@@ -128,7 +128,6 @@ def _track_rows(
     assignments: list[int | None],
     people_confidence: float,
     ball_confidence: float,
-    people_backend: str,
 ) -> list[tuple]:
     by_detection: dict[int, Track] = {}
     team_by_detection: dict[int, int | None] = {}
@@ -151,7 +150,7 @@ def _track_rows(
         box = detection.xyxy
         confidence = detection.confidence
         counted = detection.confidence >= (ball_confidence if detection.class_id == BALL_CLASS_ID else people_confidence)
-        provenance = _tracking_provenance(track, detection.class_id, people_backend)
+        provenance = _tracking_provenance(track, detection.class_id)
         track_id = track.track_id if track is not None else None
         rows.append((frame_index, timestamp, tracked.segment, int(tracked.camera_cut),
                      CLASS_NAMES[detection.class_id], confidence, *box, track_id if track_id is not None else '',
@@ -161,7 +160,7 @@ def _track_rows(
     for track, team in zip(tracked.tracks, assignments, strict=True):
         if track in represented:
             continue
-        provenance = _tracking_provenance(track, track.class_id, people_backend)
+        provenance = _tracking_provenance(track, track.class_id)
         confidence = track.confidence if track.confidence is not None else ''
         rows.append((frame_index, timestamp, tracked.segment, int(tracked.camera_cut),
                      CLASS_NAMES[track.class_id], confidence, *track.xyxy,
@@ -200,8 +199,6 @@ def process_video(
     load_team_encoder = load_team_encoder or load_automatic_team_encoder
     team_preparer = team_preparer or prepare_automatic_teams
     candidate_confidence = min(config.person_low, people_confidence)
-    if config.people_tracker != 'botsort':
-        raise ValueError('The shared processing engine requires BoT-SORT for people tracking.')
     if max_frames is not None and (isinstance(max_frames, bool) or not isinstance(max_frames, int) or max_frames < 1):
         raise ValueError('max_frames must be a positive integer')
 
@@ -310,14 +307,14 @@ def process_video(
                 timestamp = frames / info.fps
                 csv_writer.writerows(_track_rows(
                     frames, timestamp, tracked, detections, tracker, assignments,
-                    people_confidence, ball_confidence, config.people_tracker,
+                    people_confidence, ball_confidence,
                 ))
                 if jsonl_file is not None:
                     track_rows = []
                     for track, team in zip(tracked.tracks, assignments, strict=True):
                         row = asdict(track)
                         row['team'] = team
-                        row['tracking_provenance'] = _tracking_provenance(track, track.class_id, config.people_tracker)
+                        row['tracking_provenance'] = _tracking_provenance(track, track.class_id)
                         track_rows.append(row)
                     record = {
                         'frame_index': tracked.frame_index,

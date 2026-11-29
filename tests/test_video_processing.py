@@ -131,7 +131,7 @@ class VideoProcessingTests(unittest.TestCase):
         detector = Detection((10., 10., 30., 50.), 0, .92)
         tracked = FrameTracks(0, 0, False, (Track((11., 12., 32., 52.), 0, 7, .88, True),), ())
         tracker = Mock(detection_indices={(0, 7): 0}, ball_detection_index=None)
-        row = _track_rows(0, 0., tracked, [detector], tracker, [None], .25, .15, 'botsort')[0]
+        row = _track_rows(0, 0., tracked, [detector], tracker, [None], .25, .15)[0]
         self.assertEqual(row[5], .92)
         self.assertEqual(row[6:10], detector.xyxy)
         self.assertEqual(row[10], 7)
@@ -227,12 +227,10 @@ class VideoProcessingTests(unittest.TestCase):
         self.assertEqual(set(teams_by_frame[4]), {'1', '2'})
         self.assertEqual(summary.unique_tracks['player'], 4)
 
-    def test_shared_engine_rejects_non_botsort_and_invalid_confidence(self):
+    def test_shared_engine_rejects_invalid_confidence(self):
         self.write_video([np.zeros((120, 180, 3), dtype=np.uint8)])
         people = SequenceDetector([[]])
         ball = SequenceDetector([[]])
-        with self.assertRaisesRegex(ValueError, 'requires BoT-SORT'):
-            self.process(people, ball, 'wrong-tracker', tracking_config=TrackingConfig(people_tracker='bytetrack'))
         with self.assertRaisesRegex(ValueError, 'ball_confidence'):
             self.process(people, ball, 'wrong-threshold', ball_confidence=1.1)
 

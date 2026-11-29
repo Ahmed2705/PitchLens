@@ -89,7 +89,7 @@ class AutomaticTeamClassifier:
     def fit(self, crops: list[np.ndarray]) -> None:
         if len(crops) < self.config.min_samples:
             raise ValueError(f'Automatic teams require at least {self.config.min_samples} reliable player crops, '
-                             f'but found {len(crops)}. Use footage showing both teams or select --team-mode color.')
+                             f'but found {len(crops)}. Use footage showing both teams.')
         from sklearn.cluster import KMeans
         from umap import UMAP
 
@@ -100,11 +100,11 @@ class AutomaticTeamClassifier:
         sizes = np.bincount(clusters, minlength=2)
         if min(sizes) < self.config.min_cluster_samples:
             raise ValueError('Automatic teams found too few reliable crops in one cluster. '
-                             'Use footage showing both teams or select --team-mode color.')
+                             'Use footage showing both teams.')
         prototypes = normalized([features[clusters == label].mean(axis=0) for label in range(2)])
         if prototypes[0] @ prototypes[1] >= .98:
             raise ValueError('Automatic teams could not distinguish two appearances in the sampled crops. '
-                             'Use clearer footage or select --team-mode color.')
+                             'Use clearer footage showing both teams.')
         self.prototypes = prototypes
         self.sample_count = len(crops)
         self.cluster_sizes = tuple(map(int, sizes))

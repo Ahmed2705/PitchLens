@@ -10,9 +10,6 @@ from pitchlens.camera_cut import is_hard_cut, thumbnail
 from pitchlens.detector import Detection  # Configure Ultralytics before importing its tracking modules.
 from ultralytics.engine.results import Boxes
 from ultralytics.trackers.bot_sort import BOTSORT
-from ultralytics.trackers.byte_tracker import BYTETracker
-
-PEOPLE_TRACKERS = ('botsort', 'bytetrack')
 
 
 @dataclass(frozen=True)
@@ -28,11 +25,8 @@ class TrackingConfig:
     cut_threshold: float = 0.32
     trajectory_seconds: float = 1.0
     cut_appearance_threshold: float = 0.055
-    people_tracker: str = 'botsort'
 
     def __post_init__(self):
-        if self.people_tracker not in PEOPLE_TRACKERS:
-            raise ValueError("people_tracker must be 'botsort' or 'bytetrack'")
         for name in ('person_low', 'person_high', 'person_new', 'person_match', 'ball_confidence',
                      'ball_gate_fraction', 'cut_threshold', 'cut_appearance_threshold'):
             value = getattr(self, name)
@@ -95,12 +89,7 @@ class Tracker:
         self.reset()
 
     def _reset_segment(self):
-        c = self.config
-        if c.people_tracker == 'botsort':
-            self.people = [_new_botsort(self.fps, c) for _ in range(3)]
-        else:
-            args = _person_tracker_args(self.fps, c)
-            self.people = [BYTETracker(args) for _ in range(3)]
+        self.people = [_new_botsort(self.fps, self.config) for _ in range(3)]
         self.ball = None
         self.velocity = np.zeros(2)
         self.gap = 0
@@ -143,13 +132,12 @@ class Tracker:
         self.shape = frame.shape
         result = []
         # BoT-SORT needs unannotated source frames, including frames without boxes.
-        motion_frame = frame if self.config.people_tracker == 'botsort' else None
         for cls, tracker in enumerate(self.people):
             class_detections = [(index, detection) for index, detection in enumerate(detections)
                                 if detection.class_id == cls]
             rows = [[*detection.xyxy, detection.confidence, cls] for _, detection in class_detections]
             boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), (h, w))
-            for row in tracker.update(boxes, img=motion_frame):
+            for row in tracker.update(boxes, img=frame):
                 local_index = int(row[-1])
                 if local_index != row[-1] or not 0 <= local_index < len(class_detections):
                     raise ValueError('people tracker returned an invalid detection index')

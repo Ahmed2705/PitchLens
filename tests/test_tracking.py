@@ -6,7 +6,6 @@ import numpy as np
 from pitchlens.detector import Detection
 from pitchlens.tracking import Tracker, TrackingConfig
 from ultralytics.trackers.bot_sort import BOTSORT
-from ultralytics.trackers.byte_tracker import BYTETracker
 
 
 def det(x, cls=0, score=.9):
@@ -19,11 +18,12 @@ class TrackingTests(unittest.TestCase):
         self.tracker = Tracker(10)
 
     def test_default_botsort_uses_source_frames_without_reid(self):
-        self.assertEqual(self.tracker.config.people_tracker, 'botsort')
         self.assertEqual(len(self.tracker.people), 3)
+        self.assertEqual(len({id(tracker) for tracker in self.tracker.people}), 3)
         for person_tracker in self.tracker.people:
-            self.assertIsInstance(person_tracker, BOTSORT)
+            self.assertIs(type(person_tracker), BOTSORT)
             self.assertEqual(person_tracker.gmc.method, 'sparseOptFlow')
+            self.assertFalse(person_tracker.args.with_reid)
             self.assertIsNone(person_tracker.encoder)
             self.assertFalse(person_tracker.args.fuse_score)
             self.assertEqual(person_tracker.args.track_buffer, 10)
@@ -53,14 +53,6 @@ class TrackingTests(unittest.TestCase):
                 self.assertEqual(self.tracker.ball_detection_index, 3)
             else:
                 self.assertEqual(self.tracker.detection_indices[(track.class_id, track.track_id)], track.class_id)
-
-    def test_explicit_bytetrack_fallback_preserves_recovery(self):
-        fallback = Tracker(10, TrackingConfig(people_tracker='bytetrack'))
-        for person_tracker in fallback.people:
-            self.assertIs(type(person_tracker), BYTETracker)
-        first = fallback.update(self.frame, [det(20)])
-        second = fallback.update(self.frame, [det(21, score=.2)])
-        self.assertEqual(first.tracks[0].track_id, second.tracks[0].track_id)
 
     def test_interleaved_video_instances_keep_separate_state(self):
         other = Tracker(10)
@@ -178,9 +170,6 @@ class TrackingTests(unittest.TestCase):
     def test_invalid_inputs(self):
         for fps in (0, float('nan'), -1, True):
             with self.assertRaises(ValueError): Tracker(fps)
-        for invalid in ('strongsort', True, None, ['botsort']):
-            with self.subTest(people_tracker=invalid), self.assertRaisesRegex(ValueError, 'people_tracker'):
-                TrackingConfig(people_tracker=invalid)
         with self.assertRaises(ValueError): TrackingConfig(person_low=.5)
         with self.assertRaises(ValueError): self.tracker.update(self.frame, [det(199)])
         with self.assertRaises(ValueError): self.tracker.update(np.zeros((0, 2, 3), np.uint8), [])

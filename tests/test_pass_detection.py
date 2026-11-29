@@ -1,10 +1,6 @@
 import json
 import math
-from pathlib import Path
-import sys
-import tempfile
 import unittest
-from unittest.mock import Mock, patch
 
 from pitchlens.pass_detection import PassConfig, PassDetector
 from pitchlens.possession import PossessionAnalytics
@@ -334,60 +330,6 @@ class PossessionBackedPassRegressionTests(unittest.TestCase):
         event, = self.sequence(self.standard()[6:], start=6, players=self.players[1:])[-1]['events']
         self.assertEqual(event['source']['track_id'], 1)
         self.assertTrue(event['evidence']['source_left_after_reception'])
-
-    def test_runner_exports_pass_without_pitch_and_clears_overlay(self):
-        import cv2
-        import numpy as np
-        from pitchlens.detector import Detection
-        from scripts import track_video
-
-        path = [50., 50., 50., 76., 98., 121., 150., 150., 150., 150.]
-        locations = path + path + [150.] * 30
-        capture = Mock()
-        capture.get.side_effect = {cv2.CAP_PROP_FPS: 20., cv2.CAP_PROP_FRAME_WIDTH: 320.,
-                                   cv2.CAP_PROP_FRAME_HEIGHT: 180., cv2.CAP_PROP_POS_MSEC: 0.}.__getitem__
-        capture.read.side_effect = [(True, np.full((180, 320, 3), 20 if i < len(path) else 220, dtype=np.uint8))
-                                    for i in range(len(locations))] + [(False, None)]
-        detector = Mock(device='cpu', image_size=960)
-        current = []
-
-        def detect(_frame):
-            index = len(current)
-            current.append(index)
-            items = [*self.players, ball(locations[index])]
-            return [Detection(tuple(item['xyxy']), item['class_id'], .95) for item in items]
-
-        detector.detect.side_effect = detect
-        team_classifier = Mock(config=track_video.TeamConfig())
-        team_classifier.update.side_effect = lambda _, tracked: [1 if t.class_id == 0 else None for t in tracked.tracks]
-        shown = []
-        draw = track_video.draw_pass_event
-
-        def capture_overlay(frame, event, teams):
-            shown.append((current[-1], event['event_id']))
-            draw(frame, event, teams)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            output = Path(tmp) / 'transfers.mp4'
-            args = ['track_video.py', '--legacy-analytics', '--input', 'fixture.mp4', '--output', str(output),
-                    '--weights', 'fixture.pt', '--team-mode', 'color']
-            with (patch.object(sys, 'argv', args), patch.object(cv2, 'VideoCapture', return_value=capture),
-                  patch.object(cv2, 'VideoWriter', return_value=Mock()),
-                  patch.object(track_video, 'Detector', return_value=detector),
-                  patch.object(track_video, 'TeamClassifier', return_value=team_classifier),
-                  patch.object(track_video, 'draw_pass_event', side_effect=capture_overlay), patch('builtins.print')):
-                track_video.main()
-            rows = [json.loads(line) for line in output.with_suffix('.jsonl').read_text().splitlines()]
-            summary = json.loads(output.with_suffix('.json').read_text())
-        self.assertNotIn('pitch', summary)
-        self.assertTrue(rows[10]['camera_cut'])
-        events = [event for row in rows for event in row['passes']['events']]
-        self.assertEqual(events, summary['passes']['events'])
-        self.assertEqual([(e['segment'], e['confirmation_frame']) for e in events], [(0, 7), (1, 17)])
-        self.assertTrue(all(e['evidence']['receiver_contact_signal'] == 'relative_control' for e in events))
-        self.assertEqual([(frame, event) for frame, event in shown if event == 1], [(7, 1), (8, 1), (9, 1)])
-        self.assertEqual([(frame, event) for frame, event in shown if event == 2],
-                         [(i, 2) for i in range(17, 42)])
 
 
 class ContactBasedPassTests(unittest.TestCase):

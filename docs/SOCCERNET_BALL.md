@@ -20,7 +20,9 @@ This is an externally pretrained model by Marc Gutiérrez-Pérez and Antonio Agu
 
 The repository’s tagged license is GPL-2.0. The checkpoint embeds an Ultralytics AGPL-3.0 notice and records Ultralytics 8.3.64 as its training version. The release supplies no separate explanation reconciling those notices for the checkpoint. SoccerNet also gates some protected video datasets under an NDA. Checkpoint redistribution or commercial use remains unresolved and outside this local evaluation. [Tagged repository license](https://github.com/mguti97/SoccerNet-v3D/blob/v1.0.0/LICENSE) · [Ultralytics licensing](https://www.ultralytics.com/license) · [SoccerNet data access](https://www.soccer-net.org/data)
 
-## Running and configuring the detector
+## Historical dual-detector evaluation setup
+
+This section describes the tracking CLI configuration and outputs used for the archived runs. For current tracking and annotation options, see the detection guide above.
 
 PitchLens runs both models on each original BGR frame, keeping the YOLO26s person detections and supplying only SoccerNet-v3D ball boxes to the tracker. Invalid or incompatible dedicated checkpoints fail before output creation. `--ball-weights` overrides the dedicated checkpoint or enables it with the legacy profile.
 

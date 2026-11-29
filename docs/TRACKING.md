@@ -6,7 +6,9 @@ The shared engine uses the same effective people confidence floor for clip-wide 
 
 Ultralytics BoT-SORT tracks players, goalkeepers and referees in the shared engine. Each class has its own tracker. BoT-SORT receives the original BGR frame, including on frames with no detections, for sparse optical-flow camera motion compensation (`sparseOptFlow`). ReID is disabled. Association and motion compensation run on the CPU with either detector device. `lap` supplies the assignment solver.
 
-The low candidate floor is 0.10, the first-stage and new-track thresholds are 0.25, and the association threshold is 0.80. Lost tracks are retained for a one-second buffer converted to frames at the source FPS. Score fusion remains disabled. The shared engine requires BoT-SORT. The retained legacy CLI pipeline still supports ByteTrack through `--people-tracker bytetrack` or a tracking JSON value; those alternatives are not used by the dashboard or shared engine. The run summary records the active backend, motion compensation and ReID settings.
+The low candidate floor is 0.10, the first-stage and new-track thresholds are 0.25, and the association threshold is 0.80. Lost tracks are retained for a one-second buffer converted to frames at the source FPS. Score fusion remains disabled. BoT-SORT is the sole people tracker. The run summary records the backend, motion compensation and ReID settings.
+
+When reusing an older tracking JSON, remove its `people_tracker` entry before passing it to `--config`. The same field in the exported JSON summary remains available as fixed metadata.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\track_video.py `
@@ -15,7 +17,7 @@ The low candidate floor is 0.10, the first-stage and new-track thresholds are 0.
   --config configs\tracking.json --device auto
 ```
 
-The shared CLI writes same-stem `.csv`, `.jsonl` and `.json` sidecars in addition to the MP4. The output directory must exist. Use a fresh name: existing outputs are never intentionally overwritten. MP4 output requires even frame dimensions and has no audio. Incomplete artifacts can remain if processing fails; choose a new name after examining them. `--device cpu` and `--device cuda` explicitly select the backend; `--max-frames` supports smoke checks. Processing is sequential, at the source frame rate. Variable-frame-rate timing is not represented. Add `--legacy-analytics` to run the preserved pre-refactor CLI, including its opt-in calibration, movement, possession, pass detection and alternate tracker/profile options.
+The shared CLI writes same-stem `.csv`, `.jsonl` and `.json` sidecars in addition to the MP4. The output directory must exist. Use a fresh name to avoid an output collision. MP4 output requires even frame dimensions and has no audio. Incomplete artifacts can remain after a failure. Choose a new name after examining them. `--device cpu` and `--device cuda` select the inference device. `--max-frames` supports smoke checks. Processing is sequential and exports at the reported source frame rate.
 
 The summary JSON separates `team.configuration` (method and SigLIP snapshot) from `team.outcome`. The outcome status is `completed`, `setup_failed`, `assignment_failed` or `not_configured`; sample count, cluster sizes and any warning remain available when assignment fails after fitting.
 
@@ -80,16 +82,14 @@ Manual review covered 18 outfield crops, six spaced across the tracked players f
 
 The frame loop averaged 8.18 FPS on the RTX 2060 SUPER. Team model loading and clip fitting took 20.98 seconds before the loop. Online team assignment took 2.13 seconds across all frames. PyTorch peaked at 643.48 MiB allocated and 704 MiB reserved. The annotated MP4, JSONL, run summary, verification JSON and manual-review crops and results are in `E:\PitchLensStorage\outputs\team-classification-integration-v1`.
 
-### Color fallback
+### Historical LAB classification
 
-The LAB classifier remains available in the legacy CLI path through `scripts/track_video.py --legacy-analytics --team-mode color`.
+The historical LAB classifier sampled the central torso, masked likely grass and skin, and clustered smoothed per-track LAB medians. It expired inactive tracks and tried to match new cluster centroids to the previous teams after a refit. Dark, ambiguous or distant observations could stay unknown. Camera cuts reset the classifier, and goalkeepers received no team labels. Commit `d0d3a57` retains the implementation and tests. [Historical evaluation](PROGRESS.md#assisted-siglip-implementation-and-limited-verification)
 
-The classifier samples the central torso, removes pixels resembling surrounding green pitch and likely skin, and clusters per-track smoothed LAB medians using two-means. It retains accepted centroids, expires inactive track colors, and attempts a matched refit when a cluster loses support and unassigned tracks accumulate. Very dark crops are ignored; recent track colors can bridge brief shadows. Insufficient crops, insufficient separation, and ambiguous or distant colors remain unknown. Goalkeepers always remain unknown; their team assignment was deferred until Feature #04, which is now authorized. API users must reset the classifier between videos; camera-cut segments reset it automatically.
-
-This is a heuristic, not a calibrated confidence score. Crops can include other players and background, green or skin-colored shirts may be filtered, changing light and ID switches can confuse clustering, and a premature or incorrect two-cluster solution can assign wrong teams. Initial centroids and later refits can be wrong; matching team labels after a refit is heuristic. Referees misdetected as players can contaminate the fit. No manually labeled team ground truth was available, so accuracy is unmeasured. Similar-colored kits and green shirts close to the pitch color can remain unknown.
+Other players, background, lighting, ID switches and similar kits could confuse the heuristic. Green or skin-colored shirts could be filtered out, and a poor early split or refit could assign the wrong team. General accuracy remained unmeasured.
 
 ### Historical assisted team classification
 
-Commit `0c1371909400cdba9e90f428219ed705bf28476b` preserves the last implementation of the manual assisted mode. For historical reproduction at that revision, install the `assisted` extra and pass `--legacy-analytics --team-references path/to/references.json --siglip-snapshot path/to/local/snapshot` alongside the tracking arguments above. The reference JSON used non-empty `"1"` and `"2"` arrays of representative player crop paths relative to the JSON file. The local snapshot supplied the model and processor configuration. Team labels came from the supplied references.
+Commit `0c1371909400cdba9e90f428219ed705bf28476b` preserves the last implementation of the manual assisted mode and its CLI options. The reference JSON used non-empty `"1"` and `"2"` arrays of representative player crop paths relative to the JSON file. The local snapshot supplied the model and processor configuration. Team labels came from the supplied references.
 
 The assisted mode batched embeddings every ten frames per player track, smoothed them per track, and left players unknown until at least two observations supported a sufficiently similar and separated prototype. These thresholds were starting values, not calibrated probabilities. It cleared track history on cuts and retained the supplied team prototypes. Goalkeepers and referees received no team labels. Poor references, tracking ID switches, small crops, occlusion, atypical lighting and false player detections could produce incorrect labels. Review the reference crops and exclude evaluation frames when reproducing measurements. [Historical evaluation](PROGRESS.md#assisted-siglip-implementation-and-limited-verification)

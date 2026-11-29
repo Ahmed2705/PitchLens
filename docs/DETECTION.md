@@ -22,7 +22,9 @@ $env:ULTRALYTICS_SAFE_LOAD = '1'
   --output 'E:\PitchLensStorage\outputs\passes2-tracked.mp4' --device auto
 ```
 
-- `--detector-profile legacy` selects the original four-class checkpoint at 960 pixels and single-model inference. Existing commands with `--weights` and no profile retain legacy behavior. Add `--ball-weights` to an explicit legacy run to reproduce the earlier dual-model setup.
+The tracking CLI uses the final profile and accepts `--storage-root`, `--people-confidence` and `--ball-confidence` for detector configuration. The following profile and checkpoint options apply to the detection-only utility `scripts/annotate_video.py`.
+
+- `--detector-profile legacy` selects the original four-class checkpoint at 960 pixels and single-model inference. Commands with `--weights` and no profile select the legacy profile. Add `--ball-weights` to an explicit legacy run to reproduce the earlier dual-model setup.
 - `--detector-profile gsr` selects the preserved three-class GSR checkpoint at `runs/gsr-yolo26s-640-v1/weights/best.pt` under the external storage root and uses SoccerNet-v3D for the ball.
 - Use `--storage-root` to relocate external checkpoints, `--detector-profile final --weights` to override the people checkpoint in the default dual setup, or `--ball-weights` to override the dedicated checkpoint. Missing or incompatible local weights stop the run.
 - Use `--people-image-size` and `--people-confidence` for people settings. For ball settings, use `--ball-config` with a JSON object such as `{"image_size": 960, "confidence": 0.15}`. `--device auto` uses CUDA when available and otherwise uses CPU.
@@ -32,6 +34,8 @@ The original checkpoint at `runs/detection-baseline-640-v2/weights/best.pt` matc
 The annotation runner displays people detections at the operational confidence threshold. The tracking runner also passes people candidates down to the configured `person_low` (0.10 by default) to the selected [people tracker](TRACKING.md). Established tracks can use those candidates, so track confidence may be below 0.25. The tracker still admits ball candidates at 0.25 or higher, while raw dedicated ball diagnostics go down to 0.15. Tracking and downstream JSONL fields are unchanged, and the run summary records detector settings and candidate counts.
 
 ### Integration verification
+
+These results are from the historical detection integration, when the tracking runner still exposed alternate profiles and used ByteTrack.
 
 All 200 automated tests passed with `python -B -m unittest discover -s tests` in the existing virtual environment. Coverage includes profile selection, separate inference settings, class mapping, empty and invalid inputs, legacy mode, ball deduplication, and ByteTrack recovery. Three-frame CPU checks also produced readable video for default annotation and for both `legacy` and `gsr` tracking.
 

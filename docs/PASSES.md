@@ -1,5 +1,7 @@
 # Automatic pass detection
 
+The tracking-runner options and outputs below describe the historical CLI preserved at commit `1368674`.
+
 The tracking runner uses contact-based pass detection by default. It consumes observed ball and player tracks, team assignments, optional pitch calibration and existing possession estimates. Possession can corroborate contact. A pass can also be emitted when both endpoint contacts have independent temporal evidence.
 
 ## Contact and transfer evidence

@@ -1,5 +1,7 @@
 # Camera calibration and pitch mapping
 
+The tracking-runner examples below describe the historical CLI preserved at commit `1368674`. The calibration code and standalone evaluation tools remain in the repository.
+
 Feature #04 is an opt-in local evaluation mode in the existing tracking runner. It uses the Roboflow Soccer example's YOLOv8 pose checkpoint, independently of the existing YOLO26s detector. The pose model predicts 32 ordered pitch landmarks at 640-pixel input. These include pitch corners, box geometry, penalty spots, halfway-line points and four points on the center circle. The ordered template follows the [reference configuration](https://github.com/roboflow/sports/blob/main/sports/configs/soccer.py). Virtual landmarks on lines are treated as model predictions like the visible intersections.
 
 The Foundation Reliability audit reviewed the Roboflow field v18 keypoint export and the full SoccerNet Calibration 2023 validation archive. The reports are in `E:\PitchLensStorage\outputs\dataset-audit-v1`. SoccerNet validation is evaluation-only. Roboflow v18 shares the checkpoint's dataset project lineage. The [reliability comparison](#template-reliability-comparison) records the four corrected coordinates and the remaining calibration errors.

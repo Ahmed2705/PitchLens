@@ -88,7 +88,7 @@ $env:PITCHLENS_STORAGE_ROOT = 'C:\path\to\PitchLensStorage'
 
 ## Shared tracking CLI
 
-Run the same processing engine from PowerShell. By default it uses the final people and ball checkpoints, the tracking configuration and automatic team classification. It writes an annotated MP4 and same-stem CSV, JSONL and summary JSON files without overwriting existing outputs.
+The tracking CLI runs the same processing engine as Streamlit. It uses the final people and ball checkpoints, the tracking configuration and automatic team classification. It writes an annotated MP4 and same-stem CSV, JSONL and summary JSON files without overwriting existing outputs.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\track_video.py `
@@ -97,7 +97,7 @@ Run the same processing engine from PowerShell. By default it uses the final peo
   --device auto
 ```
 
-Use `--config`, `--storage-root`, `--siglip-snapshot`, `--people-confidence`, `--ball-confidence` or `--max-frames` to configure a run. `--device auto` uses CUDA when available and otherwise uses CPU. The retained pre-refactor CLI, including experimental analytics and alternate profiles, can be invoked explicitly with `--legacy-analytics`; it does not use the shared engine.
+Use `--config`, `--storage-root`, `--siglip-snapshot`, `--people-confidence`, `--ball-confidence` or `--max-frames` to configure a run. `--device auto` uses CUDA when available and otherwise uses CPU.
 
 ## Repository layout
 

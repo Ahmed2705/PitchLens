@@ -113,7 +113,7 @@ class BallTrackingRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Invalid people detector settings'):
             video_detection_settings(parser.parse_args(['--people-image-size', '641']))
 
-    def test_dual_inference_feeds_bytetrack_recovery_and_only_dedicated_ball(self):
+    def test_dual_inference_feeds_botsort_recovery_and_only_dedicated_ball(self):
         class Boxes:
             def __init__(self, classes, scores):
                 self.cls = torch.tensor(classes)
@@ -157,70 +157,6 @@ class BallTrackingRunnerTests(unittest.TestCase):
         people_args, ball_args = people.predict.call_args.kwargs, ball.predict.call_args.kwargs
         self.assertEqual((people_args['imgsz'], people_args['conf'], people_args['classes']), (640, .1, [0, 1, 2]))
         self.assertEqual((ball_args['imgsz'], ball_args['conf']), (960, .15))
-
-    def test_runner_provenance_and_downstream_analytics(self):
-        people = [Detection((x - 5., 30., x + 5., 70.), 0, .9) for x in (50., 150.)]
-        general_ball = Detection((298., 68., 302., 72.), 3, .99)
-        # Give the receiver the full temporal possession confirmation window.
-        observed_samples = (50., 50., 50., 50., 50., 76., 98., 121., 150., 150., 150.)
-        samples = observed_samples + (None,) * 6
-        dedicated = [[Detection((x - 2., 68., x + 2., 72.), 3, .875)] if x else [] for x in samples]
-        frame = np.zeros((200, 480, 3), dtype=np.uint8)
-        properties = {cv2.CAP_PROP_FPS: 20., cv2.CAP_PROP_FRAME_WIDTH: 480, cv2.CAP_PROP_FRAME_HEIGHT: 200,
-                      cv2.CAP_PROP_POS_MSEC: 0.}
-        for enable_ball in (False, True):
-            with self.subTest(enable_ball=enable_ball), tempfile.TemporaryDirectory() as tmp:
-                output = Path(tmp) / 'sample.mp4'
-                args = ['track_video.py', '--legacy-analytics', '--input', 'input.mp4', '--output', str(output),
-                        '--weights', 'general.pt', '--device', 'cpu', '--team-mode', 'color']
-                if enable_ball:
-                    args += ['--ball-weights', 'ball.pt']
-                else:
-                    args += ['--people-tracker', 'bytetrack']
-                with (patch('sys.argv', args), patch.object(track_video.cv2, 'VideoCapture') as capture,
-                      patch.object(track_video.cv2, 'VideoWriter'), patch.object(track_video, 'Detector') as general,
-                      patch.object(track_video, 'BallDetector') as ball,
-                      patch.object(track_video.TeamClassifier, 'update', side_effect=lambda _, tracked:
-                                   [1 if item.class_id == 0 else None for item in tracked.tracks]),
-                      redirect_stdout(StringIO())):
-                    capture.return_value.get.side_effect = properties.__getitem__
-                    capture.return_value.read.side_effect = [(True, frame.copy()) for _ in samples] + [(False, None)]
-                    general.return_value.device = 'cpu'
-                    general.return_value.image_size = 960
-                    general.return_value.detect.return_value = people + [general_ball]
-                    ball.return_value.device = 'cpu'
-                    ball.return_value.detect.side_effect = dedicated
-                    track_video.main()
-                records = [json.loads(line) for line in output.with_suffix('.jsonl').read_text().splitlines()]
-                summary = json.loads(output.with_suffix('.json').read_text())
-                self.assertEqual(summary['detection']['profile'], 'legacy')
-                self.assertEqual(summary['team_classifier']['backend'], 'color')
-                self.assertEqual(general.call_args.kwargs['candidate_confidence'], .1)
-                self.assertEqual(summary['people_tracking'], {
-                    'backend': 'BOTSORT' if enable_ball else 'BYTETracker',
-                    'gmc_method': 'sparseOptFlow' if enable_ball else None,
-                    'with_reid': False,
-                })
-                balls = [next((track for track in record['tracks'] if track['class_id'] == 3), None)
-                         for record in records]
-                if enable_ball:
-                    ball.assert_called_once()
-                    self.assertEqual(records[0]['raw_ball_detections'][0]['class_id'], 3)
-                    self.assertEqual(balls[0]['xyxy'], [48., 68., 52., 72.])
-                    self.assertTrue(balls[0]['observed'])
-                    gap_start = len(observed_samples)
-                    self.assertEqual(records[gap_start]['raw_ball_detections'], [])
-                    self.assertFalse(balls[gap_start]['observed'])
-                    self.assertIsNone(balls[gap_start]['confidence'])
-                    self.assertIsNone(balls[-1])
-                    self.assertEqual(summary['passes']['likely_successful_passes'], 1)
-                    self.assertGreater(summary['possession']['team_possession_coverage_pct'], 0)
-                else:
-                    ball.assert_not_called()
-                    self.assertNotIn('raw_ball_detections', records[0])
-                    self.assertNotIn('dedicated_ball', summary)
-                    self.assertEqual(balls[0]['xyxy'], list(general_ball.xyxy))
-                    self.assertEqual(summary['passes']['likely_successful_passes'], 0)
 
 
 class SharedCliTests(unittest.TestCase):
@@ -282,6 +218,7 @@ class SharedCliTests(unittest.TestCase):
             self.assertEqual(summary['people_tracker'], {
                 'backend': 'BOTSORT', 'gmc_method': 'sparseOptFlow', 'with_reid': False,
             })
+            self.assertEqual(summary['tracking_config']['people_tracker'], 'botsort')
             self.assertTrue(output.with_suffix('.csv').is_file())
             self.assertTrue(output.with_suffix('.jsonl').is_file())
 
@@ -310,3 +247,18 @@ class SharedCliTests(unittest.TestCase):
                     self.assertEqual(raised.exception.code, 2)
                     self.assertFalse(output.exists())
                     load.assert_not_called()
+
+    def test_cli_rejects_removed_options_before_loading_detectors(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            output = root / 'result.mp4'
+            base_args = ['track_video.py', '--input', str(root / 'input.mp4'), '--output', str(output)]
+            for options in (('--legacy-analytics',), ('--people-tracker', 'bytetrack'), ('--team-mode', 'color')):
+                with (self.subTest(option=options[0]), patch('sys.argv', [*base_args, *options]),
+                      patch.object(track_video, 'load_video_detectors') as load,
+                      redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit) as raised):
+                    track_video.main()
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(f'unrecognized arguments: {options[0]}', error.getvalue())
+                load.assert_not_called()
+                self.assertFalse(output.exists())

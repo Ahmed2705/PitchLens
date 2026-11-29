@@ -57,12 +57,9 @@ def load_tracking_config() -> TrackingConfig:
         values = json.loads(path.read_text(encoding='utf-8-sig'))
         if not isinstance(values, dict):
             raise ValueError('expected a JSON object')
-        config = TrackingConfig(**values)
+        return TrackingConfig(**values)
     except (OSError, TypeError, ValueError) as exc:
         raise ValueError(f'Invalid tracking configuration ({path}): {exc}') from exc
-    if config.people_tracker != 'botsort':
-        raise ValueError('The shared dashboard engine requires BoT-SORT in configs/tracking.json.')
-    return config
 
 
 def sample_videos() -> dict[str, Path]:

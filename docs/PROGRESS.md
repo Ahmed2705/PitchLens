@@ -2,23 +2,29 @@
 
 The approved product scope is player, goalkeeper, referee and ball detection; people and ball tracking; automatic team classification; and Streamlit and CLI interfaces. Both interfaces use the shared engine in `src/pitchlens/video_processing.py`. Calibration, pitch mapping, movement, possession, pass and shot detection, and heatmaps remain historical experiments outside the active product scope. Preserve their records for reproducibility until the separately planned cleanup. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Single tracking CLI and BoT-SORT backend
+
+- Removed the legacy CLI, ByteTrack selection and LAB team classification. The CLI and Streamlit both use `process_video()` with BoT-SORT, the custom ball tracker and automatic SigLIP/UMAP/K-means teams. The remaining tracking thresholds and export schemas were preserved. The JSON summary still reports the runtime backend and retains `tracking_config.people_tracker` as fixed output metadata for existing consumers.
+- The full virtual-environment discovery run found 243 tests. Of those, 242 passed, zero failed and one CUDA resume smoke test was skipped by hiding CUDA for that run to avoid trainer setup. Compilation, the six module imports, CLI help and obsolete-option rejection, repository searches and `git diff --check` passed.
+- CUDA inference on the same 96-frame excerpt of `passes2.mp4` through the CLI and Streamlit AppTest produced byte-for-byte identical CSVs. Both processed all 96 frames and produced readable MP4s. Team A, Team B and Unknown all appeared. The CLI also wrote 96 JSONL records and the existing JSON summary. The smoke check used the installed checkpoints and temporary outputs.
+
 ## Obsolete outfield-only tracker removal
 
-- Removed the obsolete outfield-only player association class and its four dedicated tests. `Tracker` coordinates people and ball tracking for both interfaces through the shared engine. It retains BoT-SORT as the default and supports ByteTrack in the legacy CLI. A source comparison confirmed that the class deletion was the only production change.
+- Removed the obsolete outfield-only player association class and its four dedicated tests. At that revision, BoT-SORT powered the shared engine and ByteTrack was still selectable in the legacy CLI. A source comparison confirmed that the class deletion was the only production change.
 - Transferred the camera-pan and partial-overlap test to `Tracker` and strengthened the detection-index check for stable class-scoped IDs across reordered player, goalkeeper and referee detections. The ball prediction and camera-cut reset regressions passed.
 - The virtual environment discovered 262 tests. Of those, 261 passed and the CUDA resume smoke test was skipped by hiding CUDA for the test run to avoid trainer setup. All 64 project Python files compiled. Tracking, Streamlit and CLI imports passed, both people-tracking backends instantiated, and the repository search and `git diff --check` passed.
 
 ## Shared SigLIP encoder extraction
 
 - Moved the offline SigLIP encoder, crop preprocessing and embedding normalization into `src/pitchlens/siglip_encoder.py`. Automatic team classification imports the encoder and normalization directly. It still uses mean-pooled SigLIP embeddings, UMAP and K-means, clip-wide prototypes and BoT-SORT outfield IDs.
-- Removed the manual assisted classifier, its legacy CLI options and its packaging extra. The remaining legacy modes keep the existing JSON summary schema, with `team_references` set to null. The historical procedure and results remain available. [Historical assisted mode](TRACKING.md#historical-assisted-team-classification)
+- Removed the manual assisted classifier, its legacy CLI options and its packaging extra. The legacy modes still available at that revision kept the existing JSON summary schema, with `team_references` set to null. [Historical assisted mode](TRACKING.md#historical-assisted-team-classification)
 - The project virtual environment passed all 264 non-training tests, including encoder preprocessing and validation, automatic team assignment and shared-engine fallbacks. The CUDA resume smoke test was excluded because it runs training. All 64 project Python files compiled. Import checks, `pip check`, `git diff --check` and the repository search for obsolete imports passed.
 - With the installed local snapshot and network access disabled for model loading, nine synthetic crops produced finite, unit-normalized, 768-dimensional float32 embeddings that matched the pre-refactor CPU results exactly.
 - CUDA runs through the default CLI and Streamlit AppTest processed all 762 frames of `passes2.mp4`. Both fitted clusters of 102 and 64 crops and exported byte-for-byte identical CSVs. The new CLI reproduced every archived JSONL record and CSV team value. The archived CSV used tracker-refined boxes for matched observations. The reviewed integration commit `0c13719` switched those observations to detector boxes. All 11,368 differing archive CSV boxes matched the tracker boxes in the new JSONL.
 
 ## Shared Streamlit and CLI processing engine
 
-- The dashboard and default `scripts/track_video.py` path now call the same processing engine. Each analysis creates fresh BoT-SORT and ball-tracker state, uses sparse optical-flow camera compensation with ReID disabled, and applies the clip-wide SigLIP/UMAP/K-means team prototypes. Detected cuts reset tracker and team-confirmation history while keeping the fitted prototypes. The CLI's `--legacy-analytics` path preserves earlier experimental workflows until cleanup.
+- This integration moved the dashboard and default `scripts/track_video.py` path to the same processing engine. Each analysis creates fresh BoT-SORT and ball-tracker state, uses sparse optical-flow camera compensation with ReID disabled, and applies the clip-wide SigLIP/UMAP/K-means team prototypes. Detected cuts reset tracker and team-confirmation history while keeping the fitted prototypes. The legacy CLI path still existed at this milestone.
 - Candidate V2 people detections use a 0.25 output threshold and a 0.10 tracking-candidate floor; SoccerNet-v3D uses a 0.15 output threshold. The custom ball tracker admits observations at 0.25. People IDs are emitted for players, goalkeepers and referees. Only outfield players receive team assignments; unknown assignments remain possible.
 - Full CUDA runs used the same models, configuration and 0.25/0.15 UI thresholds for both interfaces. Each browser CSV was byte-for-byte identical to its CLI CSV, including per-frame boxes, IDs, team values and ball provenance. The downloaded H.264 browser videos played and decoded at the full source frame count.
 
@@ -55,17 +61,17 @@ The approved product scope is player, goalkeeper, referee and ball detection; pe
 
 ## Automatic team classification upgrade
 
-- Automatic team classification now fits SigLIP embeddings with UMAP and two-cluster K-means. Track assignments use fixed clip-wide Team A and Team B identities and allow unknowns. The LAB classifier remains available through `--team-mode color`. [Model and usage](TRACKING.md#automatic-team-classification)
+- This upgrade introduced SigLIP embeddings with UMAP and two-cluster K-means. Track assignments use fixed clip-wide Team A and Team B identities and allow unknowns. The earlier LAB classifier was still selectable at this milestone. [Model and usage](TRACKING.md#automatic-team-classification)
 - All 208 tests passed. The CUDA smoke test exported all 762 `passes2.mp4` frames at 8.18 processing FPS after 20.98 seconds of team setup. Player and ball tracking fields matched the prior verified output. Manual review of 18 outfield crops found 16 correct, zero incorrect and two unknown. [Smoke-test results and limitations](TRACKING.md#integration-verification)
 
 ## BoT-SORT people tracking integration
 
-- BoT-SORT is the default people tracker, with sparse optical-flow camera compensation and ReID disabled. ByteTrack remains selectable with `--people-tracker bytetrack`. Existing tracking thresholds, the ball tracker, and camera-cut resets are preserved.
+- BoT-SORT became the default people tracker, with sparse optical-flow camera compensation and ReID disabled. ByteTrack was still selectable at this milestone. The integration preserved tracking thresholds, the ball tracker and camera-cut resets.
 - All 203 automated tests passed. The default `passes2.mp4` run processed and exported all 762 frames at 7.28 processing FPS. It emitted IDs for all person classes and observed the ball on 609 frames (79.92%). Ball output matched the prior integration on every frame. The smoke test verifies pipeline behavior. Identity switches remain possible and identity accuracy is unmeasured. [Configuration and smoke-test evidence](TRACKING.md#bot-sort-integration-verification)
 
 ## Final detection pipeline integration
 
-- Candidate V2 is the default people detector at 640 pixels and 0.25 output confidence. SoccerNet-v3D is the default ball detector at 960 pixels and 0.15 confidence. Both local checkpoint hashes matched the recorded values. ByteTrack retains the 0.10 candidate floor, and ball tracker admission remains 0.25. The legacy and GSR profiles remain available. [Configuration, paths and hashes](DETECTION.md#default-video-detection)
+- Candidate V2 became the default people detector at 640 pixels and 0.25 output confidence. SoccerNet-v3D became the default ball detector at 960 pixels and 0.15 confidence. Both local checkpoint hashes matched the recorded values. ByteTrack used a 0.10 candidate floor in this integration, and ball tracker admission remained 0.25. [Configuration, paths and hashes](DETECTION.md#default-video-detection)
 - All 200 automated tests passed. On `passes2.mp4`, the default run processed all 762 frames at 10.25 processing FPS with PyTorch peaks of 282.84 MiB allocated and 316 MiB reserved. The annotated MP4 decoded fully and all four class IDs appeared in tracking output. All 609 observed ball tracks matched dedicated ball detections, and 335 tracked people records used sub-0.25 detections. [Smoke-test evidence](DETECTION.md#integration-verification)
 - Candidate V2 was selected for its player results on Crystal Palace–Arsenal and IFAP. Goalkeeper and referee recall on IFAP remain 18.8% and 28.8%, respectively, at confidence 0.25. The integration check verifies downstream compatibility on this clip. Analytics accuracy remains outside the evidence.
 
@@ -204,7 +210,7 @@ The two manually downloaded YOLO26 exports in Windows Downloads total 136,835,95
 
 1. **Detection:** Implemented with frame evaluation and integrated video inference. Aggregate provisional targets and video-level accuracy remain unmet or unverified; see [detection evaluation](DETECTION.md).
 2. **Tracking:** Player and ball tracking, cut resets, CLI integration, and dashboard association are implemented. Identity accuracy and annotated ground-truth evaluation remain outstanding; see [tracking](TRACKING.md).
-3. **Team classification:** Automatic SigLIP/UMAP/K-means uses clip-wide prototypes and BoT-SORT outfield IDs in the shared engine. The LAB classifier remains available via the legacy CLI. The visual checks cover small samples, and general accuracy is unmeasured. Goalkeeper team assignment remains unknown.
+3. **Team classification:** Automatic SigLIP/UMAP/K-means uses clip-wide prototypes and BoT-SORT outfield IDs in the shared engine. The visual checks cover small samples, and general accuracy is unmeasured. Goalkeeper team assignment remains unknown.
 4. **Camera calibration and 2D pitch mapping:** Implemented as an opt-in local evaluation path. Strict direct coverage is low, absolute mapping accuracy is unmeasured, and temporal recovery remains experimental; see [calibration](CALIBRATION.md).
 5. **Player speed and distance:** Implemented using eligible direct pitch coordinates. Coverage is low and real-world accuracy is unverified; see [movement](MOVEMENT.md).
 6. **Ball possession:** Implemented with temporal contact and duration accounting. Reviewed examples are limited and real-world accuracy remains unverified; see [possession](POSSESSION.md).

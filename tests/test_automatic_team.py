@@ -1,5 +1,6 @@
 """Automatic team fitting and runner contracts without model weights."""
 
+import csv
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -17,6 +18,8 @@ from pitchlens.automatic_team import (
 )
 from pitchlens.detector import Detection
 from pitchlens.tracking import FrameTracks, Track
+from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer
+from pitchlens.video_processing import CSV_FIELDS
 from scripts import track_video
 
 
@@ -145,34 +148,48 @@ class AutomaticTeamTests(unittest.TestCase):
         self.assertEqual(encoder.call_count, 6)
         np.testing.assert_array_equal(classifier.prototypes, np.eye(2))
 
-    def test_default_runner_preserves_numeric_team_and_track_schema(self):
-        classifier = AutomaticTeamClassifier(Mock(return_value=[[1, 0], [0, 1]]),
-                                             AutomaticTeamConfig(min_observations=1))
+    def test_shared_cli_initializes_automatic_teams_and_preserves_export_schema(self):
+        encoder = Mock(return_value=[[1, 0], [0, 1], [1, 1]])
+        classifier = AutomaticTeamClassifier(encoder, AutomaticTeamConfig(min_observations=1))
         classifier.prototypes = np.eye(2, dtype=np.float32)
-        properties = {cv2.CAP_PROP_FPS: 30., cv2.CAP_PROP_FRAME_WIDTH: 240,
-                      cv2.CAP_PROP_FRAME_HEIGHT: 120, cv2.CAP_PROP_POS_MSEC: 0.}
-        boxes = [Detection(self.player.xyxy, 0, .9), Detection((120., 15., 150., 86.), 0, .9),
-                 Detection((180., 20., 185., 25.), 3, .9)]
+        classifier.sample_count = 16
+        classifier.cluster_sizes = (8, 8)
+        people = Mock(device='cpu')
+        people.detect.return_value = [
+            Detection(self.player.xyxy, 0, .9), Detection((120., 15., 150., 86.), 0, .9),
+            Detection((70., 15., 100., 86.), 0, .9),
+        ]
+        ball = Mock(device='cpu')
+        ball.detect.return_value = [Detection((180., 20., 185., 25.), 3, .9)]
         with tempfile.TemporaryDirectory() as temp:
-            output = Path(temp) / 'test.mp4'
-            argv = ['track_video.py', '--legacy-analytics', '--input', 'fixture.mp4', '--output', str(output),
-                    '--weights', 'fixture.pt']
-            with (patch('sys.argv', argv), patch.object(track_video, 'Detector') as detector,
-                  patch.object(track_video.cv2, 'VideoCapture') as capture, patch.object(track_video.cv2, 'VideoWriter'),
-                  patch('pitchlens.automatic_team.prepare_automatic_teams', return_value=classifier) as fit,
+            root = Path(temp).resolve()
+            source, output, snapshot = root / 'input.mp4', root / 'test.mp4', root / 'siglip'
+            with opencv_mp4_writer(source, VideoInfo(30., 240, 120, 1)) as writer:
+                writer.write(self.frame)
+            argv = ['track_video.py', '--input', str(source), '--output', str(output),
+                    '--siglip-snapshot', str(snapshot), '--max-frames', '1']
+            with (patch('sys.argv', argv),
+                  patch.object(track_video, 'load_video_detectors', return_value=(people, ball)),
+                  patch('pitchlens.video_processing.load_automatic_team_encoder', return_value=encoder) as load,
+                  patch('pitchlens.video_processing.prepare_automatic_teams', return_value=classifier) as fit,
                   patch('builtins.print')):
-                detector.return_value.device = 'cpu'
-                detector.return_value.image_size = 960
-                detector.return_value.detect.return_value = boxes
-                capture.return_value.get.side_effect = properties.__getitem__
-                capture.return_value.read.side_effect = [(True, self.frame.copy()), (False, None)]
                 track_video.main()
-            fit.assert_called_once()
+            load.assert_called_once_with(snapshot, 'cpu')
+            fit.assert_called_once_with(source, people, snapshot, 1, encoder=encoder, confidence=.1)
+            encoder.assert_called_once()
             row = json.loads(output.with_suffix('.jsonl').read_text())
             summary = json.loads(output.with_suffix('.json').read_text())
-        self.assertEqual([track['team'] for track in row['tracks']], [1, 2, None])
+            with output.with_suffix('.csv').open(newline='', encoding='utf-8') as file:
+                records = csv.DictReader(file)
+                self.assertEqual(tuple(records.fieldnames), CSV_FIELDS)
+                self.assertEqual([record['team'] for record in records], ['1', '2', '', ''])
+        self.assertEqual([track['team'] for track in row['tracks']], [1, 2, None, None])
         self.assertEqual({track['class_id'] for track in row['tracks']}, {0, 3})
-        self.assertTrue({'possession', 'passes', 'ball_trajectory'} <= row.keys())
-        self.assertEqual(summary['team_mode'], 'automatic')
-        self.assertIsNone(summary['team_references'])
-        self.assertEqual(summary['team_classifier']['backend'], 'siglip')
+        self.assertEqual(set(row), {'frame_index', 'segment', 'camera_cut', 'tracks',
+                                    'ball_trajectory', 'ball_observation_ambiguous'})
+        self.assertEqual([track['tracking_provenance'] for track in row['tracks']],
+                         ['botsort_observed'] * 3 + ['custom_single_ball_tracker_observed'])
+        self.assertEqual(summary['team'], {
+            'configuration': {'method': 'siglip_umap_kmeans', 'siglip_snapshot': str(snapshot)},
+            'outcome': {'status': 'completed', 'sample_count': 16, 'cluster_sizes': [8, 8], 'warning': None},
+        })

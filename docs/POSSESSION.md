@@ -1,5 +1,7 @@
 # Ball possession estimation
 
+The tracking-runner options and outputs below describe the historical CLI preserved at commit `1368674`.
+
 Possession runs in the existing tracking runner, including when pitch calibration is disabled. It uses current image-space boxes and the existing team classifier. The runner highlights the confirmed owner's box and displays the team when available. The overlay includes known-team coverage alongside any team percentage.
 
 ## Candidate selection and confirmation
