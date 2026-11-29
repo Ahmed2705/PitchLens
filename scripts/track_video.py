@@ -10,6 +10,7 @@ import time
 import cv2
 import numpy as np
 import torch
+from pitchlens.ball_contact import observed_ball
 from pitchlens.ball_detector import (
     DETECTION_CONFIG, BallDetector, add_detection_arguments, combine_detections, video_detection_settings,
 )
@@ -44,12 +45,22 @@ def draw_possession(frame: np.ndarray, result: dict):
 
 
 def draw_pass_event(frame: np.ndarray, event: dict, teams: list[dict]):
-    labels = {'likely_successful_pass': 'Likely pass', 'possible_turnover': 'Possible turnover',
+    labels = {'completed_pass': 'Completed pass', 'interception': 'Interception',
               'unclassified_transfer': 'Unclassified transfer'}
-    source, receiver = event['source']['track_id'], event['receiver']['track_id']
-    label = f"{labels[event['classification']]} #{source} > #{receiver}"
-    counts = ' / '.join(f"T{team['team']} {team['detected_passes']}" for team in teams)
-    for line, offset in ((label, 70), (f'Detected passes: {counts}', 50)):
+    source = event['source']['track_id']
+    receiver = f"#{event['receiver']['track_id']}" if event['receiver'] is not None else 'unknown'
+    label = f"{labels[event['outcome']]} | #{source} > {receiver} | {event['release_timestamp_seconds']:.2f} s"
+    counts = ' / '.join(f"T{team['team']} {team['completed_passes']}" for team in teams)
+    trajectory = event['evidence']['observed_trajectory']
+    points = [tuple(map(round, point['xy_px'])) for point in trajectory]
+    color = (255, 220, 40)
+    for index in range(1, len(points)):
+        if trajectory[index]['frame_index'] == trajectory[index - 1]['frame_index'] + 1:
+            cv2.line(frame, points[index - 1], points[index], color, 2, cv2.LINE_AA)
+    cv2.circle(frame, points[0], 5, color, 2, cv2.LINE_AA)
+    if event['receiver'] is not None:
+        cv2.circle(frame, points[-1], 5, color, 2, cv2.LINE_AA)
+    for line, offset in ((label, 70), (f'Completed passes: {counts}', 50)):
         origin = (10, max(0, frame.shape[0] - offset))
         cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, .52, (0, 0, 0), 3, cv2.LINE_AA)
         cv2.putText(frame, line, origin, cv2.FONT_HERSHEY_SIMPLEX, .52, (255, 255, 255), 1, cv2.LINE_AA)
@@ -247,11 +258,30 @@ def main():
                 )
                 possession_elapsed += time.perf_counter() - possession_start
                 owner = result['owner']
+                if args.pitch_weights:
+                    calibration = calibrator.update(landmark_detector.detect(frame), frame.shape,
+                                                    camera_cut=tracked.camera_cut, frame=frame)
+                    metadata = calibration.metadata()
+                    record['calibration'] = metadata
+                    pitch_frames[calibration.provenance] += 1
+                    for item in record['tracks']:
+                        if item['class_id'] in (0, 1):
+                            item['pitch'] = calibration.map_contact(item['xyxy'])
+                            pitch_counts[item['pitch']['status']] += 1
+                    point, _, _ = observed_ball(record['tracks'], tracked.ball_observation_ambiguous)
+                    if point is not None:
+                        x, y = point
+                        record['pitch_ball'] = calibration.map_contact((x, y, x, y))
+                    record['movement_timing'] = movement.update(
+                        tracked.frame_index, tracked.segment, tracked.camera_cut, record['tracks'],
+                        provenance=calibration.provenance, timestamp_seconds=timestamp_seconds,
+                    )
+                    minimap.draw(frame, record['tracks'], metadata['valid'])
                 pass_start = time.perf_counter()
                 pass_result = record['passes'] = passes.update(
                     tracked.frame_index, tracked.segment, tracked.camera_cut, record['tracks'],
                     timestamp_seconds=timestamp_seconds, ambiguous_ball=tracked.ball_observation_ambiguous,
-                    possession=result,
+                    possession=result, pitch_ball=record.get('pitch_ball'),
                 )
                 pass_elapsed += time.perf_counter() - pass_start
                 interval = result['timing']['elapsed_seconds']
@@ -264,21 +294,6 @@ def main():
                 if pass_result['events']:
                     displayed_event = pass_result['events'][0]
                     display_seconds = 1.25
-                if args.pitch_weights:
-                    calibration = calibrator.update(landmark_detector.detect(frame), frame.shape,
-                                                    camera_cut=tracked.camera_cut, frame=frame)
-                    metadata = calibration.metadata()
-                    record['calibration'] = metadata
-                    pitch_frames[calibration.provenance] += 1
-                    for item in record['tracks']:
-                        if item['class_id'] in (0, 1):
-                            item['pitch'] = calibration.map_contact(item['xyxy'])
-                            pitch_counts[item['pitch']['status']] += 1
-                    record['movement_timing'] = movement.update(
-                        tracked.frame_index, tracked.segment, tracked.camera_cut, record['tracks'],
-                        provenance=calibration.provenance, timestamp_seconds=timestamp_seconds,
-                    )
-                    minimap.draw(frame, record['tracks'], metadata['valid'])
                 records.write(json.dumps(record, allow_nan=False) + '\n')
                 cuts += tracked.camera_cut
                 for item, team, output_track in zip(tracked.tracks, assignments, record['tracks']):

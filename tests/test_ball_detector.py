@@ -159,7 +159,8 @@ class BallTrackingRunnerTests(unittest.TestCase):
     def test_runner_provenance_and_downstream_analytics(self):
         people = [Detection((x - 5., 30., x + 5., 70.), 0, .9) for x in (50., 150.)]
         general_ball = Detection((298., 68., 302., 72.), 3, .99)
-        observed_samples = (50., 50., 50., 50., 50., 76., 98., 121., 150., 150.)
+        # Give the receiver the full temporal possession confirmation window.
+        observed_samples = (50., 50., 50., 50., 50., 76., 98., 121., 150., 150., 150.)
         samples = observed_samples + (None,) * 6
         dedicated = [[Detection((x - 2., 68., x + 2., 72.), 3, .875)] if x else [] for x in samples]
         frame = np.zeros((200, 480, 3), dtype=np.uint8)
