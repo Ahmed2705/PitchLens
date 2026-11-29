@@ -2,6 +2,12 @@
 
 The approved product scope is player, goalkeeper, referee and ball detection; people and ball tracking; automatic team classification; and Streamlit and CLI interfaces. Both interfaces use the shared engine in `src/pitchlens/video_processing.py`. Calibration, pitch mapping, movement, possession, pass and shot detection, and heatmaps remain historical experiments outside the active product scope. Preserve their records for reproducibility until the separately planned cleanup. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Obsolete outfield-only tracker removal
+
+- Removed the obsolete outfield-only player association class and its four dedicated tests. `Tracker` coordinates people and ball tracking for both interfaces through the shared engine. It retains BoT-SORT as the default and supports ByteTrack in the legacy CLI. A source comparison confirmed that the class deletion was the only production change.
+- Transferred the camera-pan and partial-overlap test to `Tracker` and strengthened the detection-index check for stable class-scoped IDs across reordered player, goalkeeper and referee detections. The ball prediction and camera-cut reset regressions passed.
+- The virtual environment discovered 262 tests. Of those, 261 passed and the CUDA resume smoke test was skipped by hiding CUDA for the test run to avoid trainer setup. All 64 project Python files compiled. Tracking, Streamlit and CLI imports passed, both people-tracking backends instantiated, and the repository search and `git diff --check` passed.
+
 ## Shared SigLIP encoder extraction
 
 - Moved the offline SigLIP encoder, crop preprocessing and embedding normalization into `src/pitchlens/siglip_encoder.py`. Automatic team classification imports the encoder and normalization directly. It still uses mean-pooled SigLIP embeddings, UMAP and K-means, clip-wide prototypes and BoT-SORT outfield IDs.

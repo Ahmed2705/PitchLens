@@ -81,46 +81,6 @@ def _new_botsort(fps: float, config: TrackingConfig) -> BOTSORT:
     return BOTSORT(args)
 
 
-class PlayerAssociator:
-    """Supply temporary outfield IDs and original detection positions for team classification."""
-
-    def __init__(self, fps: float, config: TrackingConfig | None = None):
-        self.config = config or TrackingConfig()
-        self.tracker = _new_botsort(fps, self.config)
-        self.previous: np.ndarray | None = None
-        self.segment = 0
-        self.track_id_offset = self.largest_track_id = 0
-
-    def update(self, frame: np.ndarray, frame_index: int,
-               detections: list[Detection]) -> tuple[FrameTracks, list[int]]:
-        current = thumbnail(frame)
-        cut = self.previous is not None and is_hard_cut(
-            self.previous, current, appearance_threshold=self.config.cut_appearance_threshold,
-            low_detail_threshold=self.config.cut_threshold)
-        if cut:
-            self.segment += 1
-            self.track_id_offset = self.largest_track_id
-            self.tracker.reset()
-        self.previous = current
-
-        player_indices = [index for index, detection in enumerate(detections) if detection.class_id == 0]
-        rows = [[*detections[index].xyxy, detections[index].confidence, 0] for index in player_indices]
-        boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), frame.shape[:2])
-        tracks, associated_indices = [], []
-        # Motion compensation needs the unannotated frame, even without boxes.
-        for row in self.tracker.update(boxes, img=frame):
-            input_index = int(row[-1])
-            if input_index != row[-1] or not 0 <= input_index < len(player_indices):
-                raise ValueError('BoT-SORT returned an invalid player detection index')
-            index = player_indices[input_index]
-            detection = detections[index]
-            track_id = self.track_id_offset + int(row[4])
-            self.largest_track_id = max(self.largest_track_id, track_id)
-            tracks.append(Track(detection.xyxy, detection.class_id, track_id, detection.confidence, True))
-            associated_indices.append(index)
-        return FrameTracks(frame_index, self.segment, bool(cut), tuple(tracks), ()), associated_indices
-
-
 class Tracker:
     """Separate tracker instances per person class and a gated ball predictor.
 
