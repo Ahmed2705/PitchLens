@@ -1,1 +1,2 @@
-# Add development and testing dependencies here after approval.
+# Install the CPU or CUDA PyTorch wheels first as described in README.md.
+-e .[dashboard,teams,research]

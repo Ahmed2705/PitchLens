@@ -48,7 +48,7 @@ python -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://down
 python -m pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu
 ```
 
-After installing the CPU or CUDA builds, install the project requirements and install PitchLens in editable mode.
+After installing the CPU or CUDA wheels, install the core requirements and PitchLens in editable mode. `requirements.txt` contains the same six core dependency pins as `pyproject.toml`.
 
 ```powershell
 python -m pip install -r requirements.txt
@@ -60,6 +60,19 @@ Verify that Python can locate the package and that the environment's dependencie
 ```powershell
 python -c "import pitchlens; print(pitchlens.__file__)"
 python -m pip check
+```
+
+### Optional components and development setup
+
+- The `teams` extra supplies Transformers, UMAP, scikit-learn and Pillow for automatic team classification. For a tracking CLI installation with team classification, run `python -m pip install -e ".[teams]"`.
+- The `dashboard` extra supplies Streamlit and PyAV. Install it with `teams` to run the dashboard with automatic team classification.
+- The `research` extra supplies PyYAML, Requests and urllib3 for dataset auditing, preparation and research scripts. Install it with `python -m pip install -e ".[research]"`.
+
+For the complete development environment, install the selected PyTorch wheels above, then run the following from the repository root. This installs PitchLens in editable mode with all three extras. The test suite uses Python's built-in `unittest`.
+
+```powershell
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -v
 ```
 
 ## Local detection dashboard

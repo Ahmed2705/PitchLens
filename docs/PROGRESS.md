@@ -2,6 +2,13 @@
 
 PitchLens detects players, goalkeepers, referees and the ball, tracks people and the ball, and classifies the two teams automatically. Streamlit and the CLI use the same engine in `src/pitchlens/video_processing.py`. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Dependency and tracking configuration cleanup
+
+- Declared Pillow 13.0.0 in the `teams` extra for SigLIP preprocessing. Added `research` with PyYAML 6.0.4, Requests 2.34.2 and urllib3 2.8.0 for the dataset and research utilities. All pins match the existing environment. The six core pins remain identical in `pyproject.toml` and `requirements.txt`.
+- `requirements-dev.txt` selects all three extras through `-e .[dashboard,teams,research]`. README.md documents the core, optional and development installations and retains the Windows CPU and CUDA wheel instructions.
+- Added `cut_appearance_threshold: 0.055` to `configs/tracking.json`. It matches the existing `TrackingConfig` default. A direct check confirmed that the dashboard and the shared CLI load the same tracking values as before.
+- All 166 tests passed, including the setup-only CUDA resume test. There were no failures or skips. `pip check` passed. Verification used the existing virtual environment without installing packages.
+
 ## Annotation and detection simplification
 
 - Removed the standalone annotator's unused `before_draw`, `original_writer` and `colors` hooks, along with `BoxAnnotation`, `PreDrawCallback` and the custom label helper. The `on_frame` callback still supplies the contact sheet. The shared engine's original-video writer remains in use for dashboard previews.

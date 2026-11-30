@@ -8,5 +8,6 @@
   "ball_gap_seconds": 0.25,
   "ball_gate_fraction": 0.08,
   "cut_threshold": 0.32,
+  "cut_appearance_threshold": 0.055,
   "trajectory_seconds": 1.0
 }
