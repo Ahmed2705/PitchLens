@@ -426,10 +426,28 @@ class DashboardTests(unittest.TestCase):
             app.button[0].click().run()
             self.assertFalse(app.exception)
             self.assertFalse(app.error)
-            self.assertEqual(len(app.metric), 14)
-            self.assertEqual([metric.value for metric in app.metric[:4]], ['3'] * 4)
-            self.assertEqual([metric.value for metric in app.metric[8:11]], ['0', '0', '3'])
-            self.assertEqual(len(app.get('vega_lite_chart')) + len(app.get('arrow_vega_lite_chart')), 3)
+            self.assertEqual([(metric.label, metric.value) for metric in app.metric], [
+                ('Player detection instances', '3'),
+                ('Goalkeeper detection instances', '3'),
+                ('Referee detection instances', '3'),
+                ('Ball detection instances', '3'),
+                ('Unique player tracks', '1'),
+                ('Unique goalkeeper tracks', '1'),
+                ('Unique referee tracks', '1'),
+                ('Ball tracking segments', '1'),
+                ('Team A player detection instances', '0'),
+                ('Team B player detection instances', '0'),
+                ('Unknown player detection instances', '3'),
+            ])
+            captions = [caption.value for caption in app.caption]
+            self.assertTrue(any('3 frames processed' in caption and 'processing FPS' in caption for caption in captions))
+            self.assertTrue(any('Team preparation' in caption and 'Camera cuts 0' in caption for caption in captions))
+            markdown = [element.value for element in app.markdown]
+            self.assertIn('**Detection distribution**', markdown)
+            self.assertIn('**Detection confidence distribution**', markdown)
+            self.assertNotIn('**Detection activity over time**', markdown)
+            self.assertFalse(any(caption.startswith('Counts per ') for caption in captions))
+            self.assertEqual(len(app.get('vega_lite_chart')) + len(app.get('arrow_vega_lite_chart')), 2)
             self.assertEqual([button.label for button in app.get('download_button')],
                              ['Download detections CSV', 'Download annotated MP4'])
             previous = app.session_state['analysis_result'].annotated

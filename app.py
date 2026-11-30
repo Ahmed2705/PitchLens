@@ -161,8 +161,7 @@ def render_charts(result: DashboardResult) -> None:
     color = {'field': 'Class', 'type': 'nominal', 'scale': palette}
     detections = {'field': 'Detections', 'type': 'quantitative', 'axis': {'tickMinStep': 1}}
     base = {'height': 230, 'config': {'view': {'stroke': 'transparent'}}}
-    left, right = st.columns((1, 1.6), gap='medium')
-    with left.container(border=True):
+    with st.container(border=True):
         st.markdown('**Detection distribution**')
         st.vega_lite_chart(spec={**base, 'data': {'values': charts.classes},
                                 'mark': {'type': 'bar', 'cornerRadiusEnd': 4},
@@ -170,14 +169,6 @@ def render_charts(result: DashboardResult) -> None:
                                              'y': {'field': 'Class', 'type': 'nominal', 'sort': names, 'title': None},
                                              'color': {**color, 'legend': None},
                                              'tooltip': ['Class', 'Detections']}}, width='stretch')
-    with right.container(border=True):
-        st.markdown('**Detection activity over time**')
-        st.vega_lite_chart(spec={**base, 'data': {'values': charts.activity},
-                                'mark': {'type': 'line', 'strokeWidth': 2, 'point': True},
-                                'encoding': {'x': {'field': 'Time', 'type': 'quantitative', 'title': 'Video time (s)'},
-                                             'y': detections, 'color': color,
-                                             'tooltip': ['Time', 'Class', 'Detections']}}, width='stretch')
-        st.caption(f'Counts per {charts.bucket_seconds}-second interval.')
     with st.container(border=True):
         st.markdown('**Detection confidence distribution**')
         st.vega_lite_chart(spec={**base, 'data': {'values': charts.confidence},
@@ -212,8 +203,6 @@ def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> N
         column.metric(label, f'{value:,}', border=True)
     for column, (team, name) in zip(st.columns(3), TEAM_NAMES.items(), strict=True):
         column.metric(f'{name} player detection instances', f'{result.charts.teams[team]:,}', border=True)
-    for column, (team, name) in zip(st.columns(3), TEAM_NAMES.items(), strict=True):
-        column.metric(f'{name} unique player tracks', f'{result.charts.unique_teams[team]:,}', border=True)
     team_run = result.team_analysis
     if team_run.warning:
         st.warning(team_run.warning)
