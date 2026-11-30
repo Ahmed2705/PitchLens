@@ -2,6 +2,13 @@
 
 PitchLens detects players, goalkeepers, referees and the ball, tracks people and the ball, and classifies the two teams automatically. Streamlit and the CLI use the same engine in `src/pitchlens/video_processing.py`. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Annotation and detection simplification
+
+- Removed the standalone annotator's unused `before_draw`, `original_writer` and `colors` hooks, along with `BoxAnnotation`, `PreDrawCallback` and the custom label helper. The `on_frame` callback still supplies the contact sheet. The shared engine's original-video writer remains in use for dashboard previews.
+- The annotator and shared engine now require dedicated ball detections. Combining detections discards general-detector ball boxes, keeps the other detections in order and appends dedicated results. The tracking overlay in `video_processing.py` is the single source of team colors. The dashboard error and README refer to the production detection settings.
+- Updated `app.py`, `README.md`, `src/pitchlens/{ball_detector,dashboard_analysis,video_annotation,video_processing}.py`, `tests/{test_ball_detector,test_dashboard}.py` and this progress log. CLI arguments, transactional publishing and export schemas were preserved.
+- All 64 focused tests passed. Full discovery found 166 tests, with 165 passing, zero failing and one CUDA resume smoke test skipped to avoid trainer setup. On two synthetic frames, annotation pixels, callback data and counts matched the prior revision exactly. The tests also checked contact sheets, release of OpenCV resources, and Team A, Team B and Unknown colors. Compilation, imports, both CLI help commands, `pip check`, repository searches and `git diff --check` passed. Verification used synthetic footage.
+
 ## Single production detection configuration
 
 - Removed the legacy and GSR inference profiles and `--detector-profile`. The dashboard, tracking CLI and standalone annotator share Candidate V2 at 640 pixels and 0.25 confidence and SoccerNet-v3D at 960 pixels and 0.15 confidence. The annotation utility retains independent checkpoint and inference overrides. Its `--weights` option changes only the people checkpoint. Existing JSON profile fields still report `final` for compatibility.

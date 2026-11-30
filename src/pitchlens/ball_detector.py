@@ -40,10 +40,8 @@ class BallDetector(Detector):
         return {0: BALL_CLASS_ID}
 
 
-def combine_detections(general: list[Detection], ball: list[Detection] | None) -> list[Detection]:
-    """Keep the general detector's output when disabled, even if it contains a ball."""
-    if ball is None:
-        return general
+def combine_detections(general: list[Detection], ball: list[Detection]) -> list[Detection]:
+    """Keep general non-ball detections, then append dedicated ball detections."""
     return [detection for detection in general if detection.class_id != BALL_CLASS_ID] + ball
 
 

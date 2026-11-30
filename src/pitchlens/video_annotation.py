@@ -2,7 +2,7 @@
 
 from collections import Counter
 from collections.abc import Callable
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 import math
 from pathlib import Path
@@ -45,27 +45,6 @@ WriterFactory = Callable[[VideoInfo], AbstractContextManager[FrameWriter]]
 DetectFrame = Callable[[np.ndarray], list[Detection]]
 FrameCallback = Callable[[int, float, list[Detection], np.ndarray, VideoInfo], None]
 CLI_COLOR = (0, 220, 255)
-
-
-@dataclass(frozen=True)
-class BoxAnnotation:
-    label: str
-    color: tuple[int, int, int]
-
-
-PreDrawCallback = Callable[[np.ndarray, int, list[Detection]], list[BoxAnnotation]]
-
-
-def _draw_label(frame: np.ndarray, text: str, origin: tuple[int, int], color: tuple[int, int, int]) -> None:
-    font, scale = cv2.FONT_HERSHEY_SIMPLEX, .45
-    first, separator, rest = text.partition(' · ')
-    cv2.putText(frame, first, origin, font, scale, color, 1)
-    if separator:
-        # Hershey fonts are ASCII-only. Draw a centered separator explicitly.
-        width = cv2.getTextSize(first, font, scale, 1)[0][0]
-        x, y = origin
-        cv2.circle(frame, (x + width + 5, y - 4), 1, color, -1)
-        cv2.putText(frame, rest, (x + width + 10, y), font, scale, color, 1)
 
 
 def load_video_detectors(
@@ -123,44 +102,31 @@ def opencv_mp4_writer(path: Path, info: VideoInfo):
 def annotate_video(
     path: Path,
     detect_people: DetectFrame,
-    detect_ball: DetectFrame | None,
+    detect_ball: DetectFrame,
     output_writer: WriterFactory,
     *,
-    before_draw: PreDrawCallback | None = None,
     on_frame: FrameCallback | None = None,
-    original_writer: WriterFactory | None = None,
-    colors: tuple[tuple[int, int, int], ...] = (CLI_COLOR,) * len(CLASS_NAMES),
 ) -> AnnotationResult:
     """Write one annotated frame per decoded frame and optionally report each frame."""
     counts: Counter[str] = Counter()
     frames = ball_frames = 0
-    with ExitStack() as resources:
-        cap, info = resources.enter_context(open_video(path))
-        writer = resources.enter_context(output_writer(info))
-        original = resources.enter_context(original_writer(info)) if original_writer else None
+    with open_video(path) as (cap, info), output_writer(info) as writer:
         start = time.perf_counter()
         while True:
             ok, frame = cap.read()
             if not ok:
                 break
             people = detect_people(frame)
-            ball = detect_ball(frame) if detect_ball is not None else None
+            ball = detect_ball(frame)
             detections = combine_detections(people, ball)
             ball_frames += any(d.class_id == BALL_CLASS_ID for d in detections)
-            if original is not None:
-                original.write(frame)
-            annotations = before_draw(frame, frames, detections) if before_draw else None
-            if annotations is not None and len(annotations) != len(detections):
-                raise ValueError('Box annotations must align with the detections')
-            for index, detection in enumerate(detections):
+            for detection in detections:
                 name = CLASS_NAMES[detection.class_id]
                 counts[name] += 1
                 x1, y1, x2, y2 = map(round, detection.xyxy)
-                annotation = annotations[index] if annotations is not None else BoxAnnotation(
-                    name, colors[detection.class_id])
-                color = annotation.color
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                _draw_label(frame, f'{annotation.label} {detection.confidence:.2f}', (x1, max(15, y1 - 4)), color)
+                cv2.rectangle(frame, (x1, y1), (x2, y2), CLI_COLOR, 2)
+                cv2.putText(frame, f'{name} {detection.confidence:.2f}', (x1, max(15, y1 - 4)),
+                            cv2.FONT_HERSHEY_SIMPLEX, .45, CLI_COLOR, 1)
             writer.write(frame)
             if on_frame is not None:
                 on_frame(frames, frames / info.fps, detections, frame, info)

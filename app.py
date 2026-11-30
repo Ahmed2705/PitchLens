@@ -258,7 +258,7 @@ def main() -> None:
         settings, team_snapshot = load_settings()
         tracking_config = load_tracking_config()
     except (OSError, ValueError) as exc:
-        st.error(f'Cannot read the final detection profile. {exc}')
+        st.error(f'Cannot read the production detection settings. {exc}')
         return
     source_column, controls = st.columns((1.6, 1), gap='medium')
     with source_column.container(border=True):

@@ -175,7 +175,7 @@ def _track_rows(
 def process_video(
     source: Path,
     people_detector: Detector,
-    ball_detector: BallDetector | None,
+    ball_detector: BallDetector,
     output_writer: WriterFactory,
     *,
     original_writer: WriterFactory | None = None,
@@ -272,7 +272,7 @@ def process_video(
                     original_video_writer.write(frame)
 
                 people = people_detector.detect(frame, confidence=candidate_confidence)
-                balls = ball_detector.detect(frame, confidence=ball_confidence) if ball_detector is not None else None
+                balls = ball_detector.detect(frame, confidence=ball_confidence)
                 detections = combine_detections(people, balls)
                 for detection in detections:
                     if detection.class_id == BALL_CLASS_ID:

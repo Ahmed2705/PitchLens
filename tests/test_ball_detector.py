@@ -14,6 +14,7 @@ import cv2
 import numpy as np
 import torch
 
+from pitchlens import video_annotation
 from pitchlens.ball_detector import (
     BallDetector, BallDetectorConfig, combine_detections, video_detection_settings,
 )
@@ -74,11 +75,12 @@ class BallDetectorTests(unittest.TestCase):
             BallDetector(self.path, config, device='cpu')
 
     def test_combining_preserves_people_and_drops_general_ball_even_if_dedicated_is_empty(self):
-        general = [Detection((1., 2., 3., 4.), cls, .75) for cls in range(4)]
-        dedicated = Detection((10., 10., 14., 14.), 3, .875)
-        self.assertIs(combine_detections(general, None), general)
-        self.assertEqual(combine_detections(general, []), general[:3])
-        self.assertEqual(combine_detections(general, [dedicated]), general[:3] + [dedicated])
+        general = [Detection((1., 2., 3., 4.), cls, .75) for cls in (0, 3, 2, 1)]
+        dedicated = [Detection((x, 10., x + 4., 14.), 3, .875) for x in (10., 20.)]
+        people = [general[0], *general[2:]]
+        for count in (0, 1, 2):
+            with self.subTest(count=count):
+                self.assertEqual(combine_detections(general, dedicated[:count]), people + dedicated[:count])
 
 
 class BallTrackingRunnerTests(unittest.TestCase):
@@ -174,6 +176,61 @@ class BallTrackingRunnerTests(unittest.TestCase):
         self.assertEqual((ball_args['imgsz'], ball_args['conf']), (960, .15))
 
 
+class AnnotationResourceTests(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.source = Path(temporary) / 'source.mp4'
+        self.source.touch()
+        self.output = self.source.with_name('annotated.mp4')
+        self.info = VideoInfo(10., 96, 64, 1)
+        properties = {cv2.CAP_PROP_FPS: self.info.fps, cv2.CAP_PROP_FRAME_WIDTH: self.info.width,
+                      cv2.CAP_PROP_FRAME_HEIGHT: self.info.height, cv2.CAP_PROP_FRAME_COUNT: self.info.frame_count}
+        self.capture = Mock(get=Mock(side_effect=properties.__getitem__), isOpened=Mock(return_value=True))
+        self.writer = Mock(isOpened=Mock(return_value=True))
+        self.enterContext(patch.object(video_annotation.cv2, 'VideoCapture', return_value=self.capture))
+        self.enterContext(patch.object(video_annotation.cv2, 'VideoWriter', return_value=self.writer))
+
+    def test_callback_sees_drawn_frame_and_releases_resources_on_error(self):
+        frame = np.zeros((64, 96, 3), dtype=np.uint8)
+        self.capture.read.return_value = (True, frame)
+        people = [Detection((2., 2., 20., 58.), 0, .9)]
+        ball = [Detection((45., 38., 51., 44.), 3, .8)]
+
+        def on_frame(index, timestamp, detections, annotated, info):
+            self.assertEqual((index, timestamp, detections, info), (0, 0., people + ball, self.info))
+            self.assertIs(annotated, frame)
+            self.writer.write.assert_called_once_with(frame)
+            np.testing.assert_array_equal(annotated[2, 2], (0, 220, 255))
+            raise RuntimeError('callback failed')
+
+        with self.assertRaisesRegex(RuntimeError, 'callback failed'):
+            video_annotation.annotate_video(self.source, Mock(return_value=people), Mock(return_value=ball),
+                                            lambda info: opencv_mp4_writer(self.output, info), on_frame=on_frame)
+        self.capture.release.assert_called_once_with()
+        self.writer.release.assert_called_once_with()
+
+    def test_empty_video_and_failed_opens_release_resources(self):
+        detect = Mock()
+        for reader_ok, writer_ok, error in (
+            (True, True, 'No frames decoded'),
+            (False, True, 'Cannot open video'),
+            (True, False, 'Cannot open MP4 writer'),
+        ):
+            with self.subTest(error=error):
+                self.capture.reset_mock()
+                self.writer.reset_mock()
+                self.capture.isOpened.return_value = reader_ok
+                self.writer.isOpened.return_value = writer_ok
+                self.capture.read.return_value = (False, None)
+                with self.assertRaisesRegex(ValueError, error):
+                    video_annotation.annotate_video(self.source, detect, detect,
+                                                    lambda info: opencv_mp4_writer(self.output, info))
+                self.capture.release.assert_called_once_with()
+                self.assertEqual(self.writer.release.call_count, int(reader_ok))
+                self.writer.write.assert_not_called()
+        detect.assert_not_called()
+
+
 class AnnotationCliTests(unittest.TestCase):
     def test_annotates_video_with_production_defaults_and_independent_weights_override(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -191,25 +248,35 @@ class AnnotationCliTests(unittest.TestCase):
                     expected_people = weights or video_detection_settings().people_weights
                     expected_ball = root / 'models/pretrained/yolo-sn-ball-opt.pt'
                     people = Mock(device='cpu', image_size=640, confidence=.25)
-                    people.detect.return_value = [Detection((2., 2., 20., 58.), 0, .9)]
+                    people.detect.return_value = [
+                        Detection((2., 2., 20., 58.), 0, .9),
+                        Detection((24., 2., 42., 58.), 1, .85),
+                        Detection((68., 2., 86., 58.), 2, .8),
+                    ]
                     ball = Mock(device='cpu')
                     ball.detect.return_value = [Detection((45., 38., 51., 44.), 3, .8)]
                     with (patch('sys.argv', argv),
                           patch('pitchlens.video_annotation.Detector', return_value=people) as load_people,
                           patch('pitchlens.video_annotation.BallDetector', return_value=ball) as load_ball,
+                          patch.object(video_annotation.cv2, 'putText', wraps=cv2.putText) as labels,
                           redirect_stdout(StringIO())):
                         annotate_video.main()
                     load_people.assert_called_once_with(expected_people, image_size=640, confidence=.25,
                                                         candidate_confidence=None, device='cpu', people_only=True)
                     load_ball.assert_called_once_with(expected_ball, BallDetectorConfig(), device='cpu')
                     self.assertEqual(probe_video(output).frame_count, 1)
+                    self.assertEqual([call.args[1] for call in labels.call_args_list],
+                                     ['player 0.90', 'goalkeeper 0.85', 'referee 0.80', 'ball 0.80'])
+                    sheet = cv2.imread(str(output.with_suffix('.jpg')))
+                    self.assertIsNotNone(sheet)
+                    self.assertEqual(sheet.shape, (360, 640, 3))
                     report = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
                     self.assertEqual(report['detector_profile'], 'final')
                     self.assertEqual(report['weights'], str(expected_people))
                     self.assertEqual(report['dedicated_ball'], {
                         'weights': str(expected_ball), 'image_size': 960, 'confidence': .15,
                     })
-                    self.assertEqual(report['detections'], {'player': 1, 'ball': 1})
+                    self.assertEqual(report['detections'], {'player': 1, 'goalkeeper': 1, 'referee': 1, 'ball': 1})
                     self.assertEqual(report['frames_with_ball_detection'], 1)
 
     def test_annotation_rejects_removed_profiles_and_invalid_settings(self):

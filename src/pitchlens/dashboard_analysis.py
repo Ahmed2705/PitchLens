@@ -18,13 +18,12 @@ from pitchlens.automatic_team import load_automatic_team_encoder
 from pitchlens.detector import CLASS_NAMES, Detector
 from pitchlens.tracking import TrackingConfig
 from pitchlens.video_annotation import VideoInfo
-from pitchlens.video_processing import CSV_FIELDS, ProcessingSummary, process_video
+from pitchlens.video_processing import ProcessingSummary, process_video
 
 VIDEO_SUFFIXES = ('.mp4', '.avi', '.mov')
 CLASS_COLORS = ('#56e6a4', '#71c8ff', '#f5c766', '#fa87af')
 CONFIDENCE_BINS = 20
 TEAM_NAMES = {1: 'Team A', 2: 'Team B', None: 'Unknown'}
-TEAM_COLORS = {1: (255, 120, 0), 2: (220, 0, 220), None: (180, 180, 180)}
 
 
 @dataclass(frozen=True)

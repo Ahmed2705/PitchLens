@@ -18,6 +18,7 @@ from pitchlens.automatic_team import AutomaticTeamConfig, AutomaticTeamClassifie
 from pitchlens import video_annotation, video_processing
 from pitchlens.tracking import Tracker, TrackingConfig
 from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer, probe_video
+from pitchlens.video_processing import CSV_FIELDS, TEAM_COLORS
 
 HAS_DASHBOARD = all(importlib.util.find_spec(name) is not None for name in ('av', 'streamlit'))
 if HAS_DASHBOARD:
@@ -25,7 +26,7 @@ if HAS_DASHBOARD:
     import streamlit as st
     from streamlit.testing.v1 import AppTest
 
-    from pitchlens.dashboard_analysis import CSV_FIELDS, TEAM_COLORS, analyze_video
+    from pitchlens.dashboard_analysis import analyze_video
 
 
 class StubDetector:
@@ -220,8 +221,9 @@ class DashboardTests(unittest.TestCase):
         for expected in ('Player #', 'Goalkeeper #', 'Referee #', 'Ball observed'):
             self.assertTrue(any(label.startswith(expected) for label in rendered_labels), expected)
         rendered_colors = [call.args[3] for call in rectangles.call_args_list]
-        self.assertIn(TEAM_COLORS[1], rendered_colors)
-        self.assertIn(TEAM_COLORS[2], rendered_colors)
+        self.assertEqual(TEAM_COLORS, {1: (255, 120, 0), 2: (220, 0, 220), None: (180, 180, 180)})
+        for color in TEAM_COLORS.values():
+            self.assertIn(color, rendered_colors)
 
     def test_team_setup_failures_keep_normal_exports(self):
         for stage, error in (
