@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
-from pitchlens.ball_detector import VideoDetectionSettings
+from pitchlens.ball_detector import BallDetectorConfig, VideoDetectionSettings
 from pitchlens.detector import Detection
 from pitchlens.automatic_team import AutomaticTeamConfig, AutomaticTeamClassifier
 from pitchlens import video_annotation, video_processing
@@ -252,12 +252,24 @@ class DashboardTests(unittest.TestCase):
         cached_detectors.clear()
         self.addCleanup(cached_detectors.clear)
         settings = VideoDetectionSettings(
-            'final', self.root / 'people.pt', 640, .25, self.root / 'ball.pt', None,
+            self.root, self.root / 'people.pt', 640, .25, self.root / 'ball.pt', BallDetectorConfig(),
         )
         config = TrackingConfig(person_low=.60, person_high=.70, person_new=.70)
         with patch('app.load_video_detectors', return_value=(StubDetector([]), StubDetector([]))) as load:
             cached_detectors(settings, config)
         self.assertEqual(load.call_args.kwargs['candidate_confidence'], .25)
+
+    def test_dashboard_uses_production_detectors_and_configured_storage(self):
+        from app import load_settings
+
+        root = self.root.resolve()
+        with patch.dict(os.environ, {'PITCHLENS_STORAGE_ROOT': str(root)}):
+            settings, snapshot = load_settings()
+        self.assertTrue(settings.people_weights.as_posix().endswith('/detection-candidate-v2-640/weights/best.pt'))
+        self.assertEqual((settings.people_image_size, settings.people_confidence), (640, .25))
+        self.assertEqual(settings.ball_weights, root / 'models/pretrained/yolo-sn-ball-opt.pt')
+        self.assertEqual(settings.ball_config, BallDetectorConfig(image_size=960, confidence=.15))
+        self.assertEqual(snapshot, root / 'models/pretrained/siglip-base-patch16-224')
 
     def test_zero_detection_result_shows_an_accurate_empty_state(self):
         st.cache_resource.clear()

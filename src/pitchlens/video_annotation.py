@@ -73,12 +73,11 @@ def load_video_detectors(
     device: str,
     *,
     candidate_confidence: float | None = None,
-) -> tuple[Detector, BallDetector | None]:
-    dedicated = settings.ball_weights is not None
+) -> tuple[Detector, BallDetector]:
     people = Detector(settings.people_weights, image_size=settings.people_image_size,
                       confidence=settings.people_confidence, candidate_confidence=candidate_confidence,
-                      device=device, people_only=dedicated)
-    ball = BallDetector(settings.ball_weights, settings.ball_config, device=device) if dedicated else None
+                      device=device, people_only=True)
+    ball = BallDetector(settings.ball_weights, settings.ball_config, device=device)
     return people, ball
 
 

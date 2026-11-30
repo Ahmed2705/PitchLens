@@ -2,6 +2,12 @@
 
 PitchLens detects players, goalkeepers, referees and the ball, tracks people and the ball, and classifies the two teams automatically. Streamlit and the CLI use the same engine in `src/pitchlens/video_processing.py`. Ground-truth tracking and team-classification accuracy remain unmeasured.
 
+## Single production detection configuration
+
+- Removed the legacy and GSR inference profiles and `--detector-profile`. The dashboard, tracking CLI and standalone annotator share Candidate V2 at 640 pixels and 0.25 confidence and SoccerNet-v3D at 960 pixels and 0.15 confidence. The annotation utility retains independent checkpoint and inference overrides. Its `--weights` option changes only the people checkpoint. Existing JSON profile fields still report `final` for compatibility.
+- Updated `configs/detection.json`, `app.py`, both video scripts, the shared detector settings and loader, detector and dashboard tests, and the detection, ball model and progress guides. No files were deleted. GSR dataset preparation, training configuration, safeguards and research records remain intact. The tracking CLI and dashboard still use the same processing engine.
+- All 54 targeted tests passed. Full discovery found 164 tests, with 163 passing, zero failing and the CUDA resume smoke test skipped to avoid trainer setup. Compilation, imports, CLI help and argument rejection, GSR preparation and training entry points, `pip check` and `git diff --check` passed. A CUDA annotation smoke test used the existing checkpoints and decoded all three output frames. This smoke test verifies loading and output, with accuracy and longer footage outside its scope.
+
 ## Transactional CLI output publication
 
 - The CLI writes the MP4, CSV, JSONL and JSON summary in a temporary directory beside the requested output. It decodes the full MP4 and validates the tabular exports and summary before publishing. Output names, schemas and the shared processing engine are unchanged.

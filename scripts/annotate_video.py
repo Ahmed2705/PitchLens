@@ -18,7 +18,10 @@ def main():
     if args.output.exists():
         raise FileExistsError(args.output)
     try:
-        settings = video_detection_settings(args)
+        settings = video_detection_settings(
+            weights=args.weights, storage_root=args.storage_root, people_image_size=args.people_image_size,
+            people_confidence=args.people_confidence, ball_weights=args.ball_weights, ball_config=args.ball_config,
+        )
     except ValueError as exc:
         p.error(str(exc))
     detector, ball_detector = load_video_detectors(settings, args.device)
@@ -29,7 +32,7 @@ def main():
         if expected and index in {0, expected // 4, expected // 2, 3 * expected // 4, expected - 1}:
             samples.append(cv2.resize(frame, (640, 360)))
 
-    annotation = annotate_video(args.input, detector.detect, ball_detector.detect if ball_detector else None,
+    annotation = annotate_video(args.input, detector.detect, ball_detector.detect,
                                 lambda info: opencv_mp4_writer(args.output, info), on_frame=collect_sample)
     source = annotation.source
     if samples:
@@ -39,10 +42,10 @@ def main():
               'processing_fps': annotation.processing_fps, 'detections': annotation.detections,
               'frames_with_ball_detection': annotation.ball_frames,
               'device': detector.device, 'image_size': detector.image_size, 'confidence': detector.confidence,
-              'detector_profile': settings.profile, 'weights': str(settings.people_weights)}
-    if settings.ball_config is not None:
-        result['dedicated_ball'] = {'weights': str(settings.ball_weights), 'image_size': settings.ball_config.image_size,
-                                    'confidence': settings.ball_config.confidence}
+              # Keep the original report field for existing consumers.
+              'detector_profile': 'final', 'weights': str(settings.people_weights),
+              'dedicated_ball': {'weights': str(settings.ball_weights), 'image_size': settings.ball_config.image_size,
+                                 'confidence': settings.ball_config.confidence}}
     args.output.with_suffix('.json').write_text(json.dumps(result, indent=2), encoding='utf-8')
     print(json.dumps(result, indent=2))
 

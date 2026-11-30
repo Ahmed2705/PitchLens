@@ -2,7 +2,7 @@
 
 ## Default video detection
 
-`scripts/track_video.py` and `scripts/annotate_video.py` default to the `final` profile in [detection.json](../configs/detection.json). The runners load each local checkpoint once and send each frame to both models. The people detector uses the PitchLens class IDs `0` player, `1` goalkeeper and `2` referee. Its ball class is excluded in dual mode, and the dedicated detector maps its own class `0` to PitchLens class `3`.
+The dashboard, tracking CLI and standalone annotation utility share the production defaults in [detection.json](../configs/detection.json). They load both local checkpoints and send each frame to both models. Candidate V2 uses PitchLens class IDs `0` for player, `1` for goalkeeper and `2` for referee. SoccerNet-v3D supplies ball detections and maps its own class `0` to PitchLens class `3`.
 
 | Role | Verified checkpoint | Inference size | Detection confidence | Verified SHA-256 |
 | --- | --- | ---: | ---: | --- |
@@ -22,20 +22,21 @@ $env:ULTRALYTICS_SAFE_LOAD = '1'
   --output 'E:\PitchLensStorage\outputs\passes2-tracked.mp4' --device auto
 ```
 
-The tracking CLI uses the final profile and accepts `--storage-root`, `--people-confidence` and `--ball-confidence` for detector configuration. The following profile and checkpoint options apply to the detection-only utility `scripts/annotate_video.py`.
+The tracking CLI accepts `--storage-root`, `--people-confidence` and `--ball-confidence` for detector configuration. The standalone detection utility `scripts/annotate_video.py` accepts the following overrides.
 
-- `--detector-profile legacy` selects the original four-class checkpoint at 960 pixels and single-model inference. Commands with `--weights` and no profile select the legacy profile. Add `--ball-weights` to an explicit legacy run to reproduce the earlier dual-model setup.
-- `--detector-profile gsr` selects the preserved three-class GSR checkpoint at `runs/gsr-yolo26s-640-v1/weights/best.pt` under the external storage root and uses SoccerNet-v3D for the ball.
-- Use `--storage-root` to relocate external checkpoints, `--detector-profile final --weights` to override the people checkpoint in the default dual setup, or `--ball-weights` to override the dedicated checkpoint. Missing or incompatible local weights stop the run.
-- Use `--people-image-size` and `--people-confidence` for people settings. For ball settings, use `--ball-config` with a JSON object such as `{"image_size": 960, "confidence": 0.15}`. `--device auto` uses CUDA when available and otherwise uses CPU.
+- `--weights` replaces the people checkpoint and retains the 640-pixel and 0.25 defaults. Use `--people-image-size` and `--people-confidence` to override those settings.
+- `--storage-root` relocates the default dedicated ball checkpoint. `--ball-weights` selects a different local ball checkpoint. `--ball-config` reads a JSON object with optional `image_size` and `confidence` values. Missing or incompatible checkpoints stop the run.
+- `--device auto` uses CUDA when available and otherwise uses CPU.
 
-The original checkpoint at `runs/detection-baseline-640-v2/weights/best.pt` matched SHA-256 `29135b3b60a241f006f88f042db57b7c60ad3c7f161454683338eea01cb4b94b`. The GSR checkpoint matched SHA-256 `d70da7d2234479b9247cb274b1b65519531bb0ce0bc3c5b712123f866279d2b2`.
+The tracking and annotation JSON reports retain the value `final` in their existing profile fields for compatibility. There is one production configuration.
 
 The annotation runner displays people detections at the operational confidence threshold. The tracking runner also passes people candidates down to the configured `person_low` (0.10 by default) to the selected [people tracker](TRACKING.md). Established tracks can use those candidates, so track confidence may be below 0.25. The tracker still admits ball candidates at 0.25 or higher, while raw dedicated ball diagnostics go down to 0.15. Tracking and downstream JSONL fields are unchanged, and the run summary records detector settings and candidate counts.
 
 ### Integration verification
 
 These results are from the historical detection integration, when the tracking runner still exposed alternate profiles and used ByteTrack.
+
+The original checkpoint at `runs/detection-baseline-640-v2/weights/best.pt` matched SHA-256 `29135b3b60a241f006f88f042db57b7c60ad3c7f161454683338eea01cb4b94b`. The GSR checkpoint matched SHA-256 `d70da7d2234479b9247cb274b1b65519531bb0ce0bc3c5b712123f866279d2b2`. GSR dataset and training work is documented separately. [GSR research](SOCCERNET_GSR_DATASET.md)
 
 All 200 automated tests passed with `python -B -m unittest discover -s tests` in the existing virtual environment. Coverage includes profile selection, separate inference settings, class mapping, empty and invalid inputs, legacy mode, ball deduplication, and ByteTrack recovery. Three-frame CPU checks also produced readable video for default annotation and for both `legacy` and `gsr` tracking.
 

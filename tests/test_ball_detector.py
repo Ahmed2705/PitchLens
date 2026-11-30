@@ -1,6 +1,5 @@
 """Ball checkpoint and tracking-runner contracts without pretrained weights."""
 
-import argparse
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
@@ -16,12 +15,12 @@ import numpy as np
 import torch
 
 from pitchlens.ball_detector import (
-    BallDetector, BallDetectorConfig, add_detection_arguments, combine_detections, video_detection_settings,
+    BallDetector, BallDetectorConfig, combine_detections, video_detection_settings,
 )
 from pitchlens.detector import CLASS_NAMES, Detection, Detector
 from pitchlens.tracking import Tracker
 from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer, probe_video
-from scripts import track_video
+from scripts import annotate_video, track_video
 
 
 class BallDetectorTests(unittest.TestCase):
@@ -83,35 +82,51 @@ class BallDetectorTests(unittest.TestCase):
 
 
 class BallTrackingRunnerTests(unittest.TestCase):
-    def test_profiles_and_independent_overrides(self):
-        parser = argparse.ArgumentParser()
-        add_detection_arguments(parser)
-        defaults = video_detection_settings(parser.parse_args([]))
-        self.assertEqual(defaults.profile, 'final')
+    def test_production_defaults(self):
+        defaults = video_detection_settings()
         self.assertTrue(defaults.people_weights.as_posix().endswith('/detection-candidate-v2-640/weights/best.pt'))
         self.assertEqual((defaults.people_image_size, defaults.people_confidence), (640, .25))
-        self.assertEqual(defaults.ball_weights.name, 'yolo-sn-ball-opt.pt')
+        self.assertEqual(defaults.ball_weights, defaults.storage_root / 'models/pretrained/yolo-sn-ball-opt.pt')
         self.assertEqual((defaults.ball_config.image_size, defaults.ball_config.confidence), (960, .15))
-        legacy = video_detection_settings(parser.parse_args(['--weights', 'original.pt']))
-        self.assertEqual((legacy.profile, legacy.people_image_size, legacy.ball_weights), ('legacy', 960, None))
-        self.assertEqual(legacy.people_weights, Path('original.pt').resolve())
+
+    def test_custom_people_weights_keep_production_inference_settings(self):
+        defaults = video_detection_settings()
+        custom = video_detection_settings(weights=Path('custom.pt'))
+        self.assertEqual(custom.people_weights, Path('custom.pt').resolve())
+        self.assertEqual((custom.people_image_size, custom.people_confidence), (640, .25))
+        self.assertEqual((custom.ball_weights, custom.ball_config), (defaults.ball_weights, defaults.ball_config))
+
+    def test_storage_root_and_independent_inference_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
+            relocated = video_detection_settings(storage_root=root)
+            self.assertEqual(relocated.storage_root, root)
+            self.assertEqual(relocated.people_weights, video_detection_settings().people_weights)
+            self.assertEqual(relocated.ball_weights, root / 'models/pretrained/yolo-sn-ball-opt.pt')
             config = root / 'ball.json'
+            config.write_text('{"confidence": 0.20}', encoding='utf-8')
+            self.assertEqual(video_detection_settings(ball_config=config).ball_config,
+                             BallDetectorConfig(image_size=960, confidence=.20))
             config.write_text('{"image_size": 1280, "confidence": 0.20}', encoding='utf-8')
-            custom = video_detection_settings(parser.parse_args([
-                '--detector-profile', 'gsr', '--storage-root', str(root), '--people-image-size', '704',
-                '--people-confidence', '.3', '--ball-config', str(config),
-            ]))
-            self.assertEqual(custom.people_weights, root / 'runs/gsr-yolo26s-640-v1/weights/best.pt')
-            self.assertEqual(custom.ball_weights, root / 'models/pretrained/yolo-sn-ball-opt.pt')
+            custom = video_detection_settings(
+                storage_root=root, people_image_size=704, people_confidence=.3,
+                ball_weights=root / 'custom-ball.pt', ball_config=config,
+            )
+            self.assertEqual(custom.people_weights, relocated.people_weights)
+            self.assertEqual(custom.ball_weights, root / 'custom-ball.pt')
             self.assertEqual((custom.people_image_size, custom.people_confidence), (704, .3))
             self.assertEqual((custom.ball_config.image_size, custom.ball_config.confidence), (1280, .2))
-            config.write_text('[]', encoding='utf-8')
-            with self.assertRaisesRegex(ValueError, 'Invalid dedicated ball configuration'):
-                video_detection_settings(parser.parse_args(['--ball-config', str(config)]))
-        with self.assertRaisesRegex(ValueError, 'Invalid people detector settings'):
-            video_detection_settings(parser.parse_args(['--people-image-size', '641']))
+
+    def test_invalid_inference_overrides_are_rejected(self):
+        for options in ({'people_image_size': 641}, {'people_confidence': 1.1}):
+            with self.subTest(options=options), self.assertRaisesRegex(ValueError, 'Invalid people detector settings'):
+                video_detection_settings(**options)
+        with tempfile.TemporaryDirectory() as tmp:
+            config = Path(tmp) / 'ball.json'
+            for data in ([], {'image_size': 961}, {'confidence': 1.1}, {'unknown': 1}):
+                config.write_text(json.dumps(data), encoding='utf-8')
+                with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'Invalid dedicated ball configuration'):
+                    video_detection_settings(ball_config=config)
 
     def test_dual_inference_feeds_botsort_recovery_and_only_dedicated_ball(self):
         class Boxes:
@@ -159,6 +174,60 @@ class BallTrackingRunnerTests(unittest.TestCase):
         self.assertEqual((ball_args['imgsz'], ball_args['conf']), (960, .15))
 
 
+class AnnotationCliTests(unittest.TestCase):
+    def test_annotates_video_with_production_defaults_and_independent_weights_override(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            source = root / 'input.mp4'
+            with opencv_mp4_writer(source, VideoInfo(10., 96, 64, 1)) as writer:
+                writer.write(np.zeros((64, 96, 3), dtype=np.uint8))
+            for weights in (None, root / 'custom.pt'):
+                with self.subTest(weights=weights):
+                    output = root / ('custom.mp4' if weights else 'production.mp4')
+                    argv = ['annotate_video.py', '--input', str(source), '--output', str(output),
+                            '--storage-root', str(root), '--device', 'cpu']
+                    if weights:
+                        argv.extend(('--weights', str(weights)))
+                    expected_people = weights or video_detection_settings().people_weights
+                    expected_ball = root / 'models/pretrained/yolo-sn-ball-opt.pt'
+                    people = Mock(device='cpu', image_size=640, confidence=.25)
+                    people.detect.return_value = [Detection((2., 2., 20., 58.), 0, .9)]
+                    ball = Mock(device='cpu')
+                    ball.detect.return_value = [Detection((45., 38., 51., 44.), 3, .8)]
+                    with (patch('sys.argv', argv),
+                          patch('pitchlens.video_annotation.Detector', return_value=people) as load_people,
+                          patch('pitchlens.video_annotation.BallDetector', return_value=ball) as load_ball,
+                          redirect_stdout(StringIO())):
+                        annotate_video.main()
+                    load_people.assert_called_once_with(expected_people, image_size=640, confidence=.25,
+                                                        candidate_confidence=None, device='cpu', people_only=True)
+                    load_ball.assert_called_once_with(expected_ball, BallDetectorConfig(), device='cpu')
+                    self.assertEqual(probe_video(output).frame_count, 1)
+                    report = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
+                    self.assertEqual(report['detector_profile'], 'final')
+                    self.assertEqual(report['weights'], str(expected_people))
+                    self.assertEqual(report['dedicated_ball'], {
+                        'weights': str(expected_ball), 'image_size': 960, 'confidence': .15,
+                    })
+                    self.assertEqual(report['detections'], {'player': 1, 'ball': 1})
+                    self.assertEqual(report['frames_with_ball_detection'], 1)
+
+    def test_annotation_rejects_removed_profiles_and_invalid_settings(self):
+        argv = ['annotate_video.py', '--input', 'input.mp4', '--output', 'unused-output.mp4']
+        for options, message in (
+            (('--detector-profile', 'legacy'), 'unrecognized arguments: --detector-profile legacy'),
+            (('--detector-profile', 'gsr'), 'unrecognized arguments: --detector-profile gsr'),
+            (('--people-image-size', '641'), 'Invalid people detector settings'),
+        ):
+            with (self.subTest(options=options), patch('sys.argv', [*argv, *options]),
+                  patch.object(annotate_video, 'load_video_detectors') as load,
+                  redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit) as raised):
+                annotate_video.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn(message, error.getvalue())
+            load.assert_not_called()
+
+
 class SharedCliTests(unittest.TestCase):
     def test_default_cli_writes_shared_tracking_artifacts(self):
         class StubDetector:
@@ -199,9 +268,11 @@ class SharedCliTests(unittest.TestCase):
             self.assertEqual(people.thresholds, [.1, .1])
             self.assertEqual(ball.thresholds, [.15, .15])
             load.assert_called_once()
+            self.assertEqual(load.call_args.args[0], video_detection_settings())
             self.assertEqual(load.call_args.kwargs['candidate_confidence'], .1)
             summary = json.loads(output.with_suffix('.json').read_text(encoding='utf-8'))
             self.assertEqual(summary['frames'], 2)
+            self.assertEqual(summary['detection']['profile'], 'final')
             self.assertEqual(summary['input'], str(source.resolve()))
             self.assertEqual(summary['team'], {
                 'configuration': {
@@ -253,7 +324,8 @@ class SharedCliTests(unittest.TestCase):
             root = Path(temporary)
             output = root / 'result.mp4'
             base_args = ['track_video.py', '--input', str(root / 'input.mp4'), '--output', str(output)]
-            for options in (('--legacy-analytics',), ('--people-tracker', 'bytetrack'), ('--team-mode', 'color')):
+            for options in (('--legacy-analytics',), ('--people-tracker', 'bytetrack'), ('--team-mode', 'color'),
+                            ('--detector-profile', 'gsr')):
                 with (self.subTest(option=options[0]), patch('sys.argv', [*base_args, *options]),
                       patch.object(track_video, 'load_video_detectors') as load,
                       redirect_stderr(StringIO()) as error, self.assertRaises(SystemExit) as raised):

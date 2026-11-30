@@ -1,6 +1,5 @@
 """Local PitchLens Streamlit dashboard. Launch from the repository root."""
 
-import argparse
 import json
 import logging
 import os
@@ -15,7 +14,7 @@ import streamlit as st
 os.environ.setdefault('ULTRALYTICS_SAFE_LOAD', '1')
 
 from pitchlens.automatic_team import load_automatic_team_encoder
-from pitchlens.ball_detector import DETECTION_CONFIG, VideoDetectionSettings, add_detection_arguments, video_detection_settings
+from pitchlens.ball_detector import VideoDetectionSettings, video_detection_settings
 from pitchlens.dashboard_analysis import CLASS_COLORS, TEAM_NAMES, VIDEO_SUFFIXES, DashboardResult, analyze_video
 from pitchlens.detector import CLASS_NAMES
 from pitchlens.tracking import TrackingConfig
@@ -28,8 +27,6 @@ def cached_detectors(settings: VideoDetectionSettings, tracking_config: Tracking
         settings, 'auto',
         candidate_confidence=min(tracking_config.person_low, settings.people_confidence),
     )
-    if ball is None:
-        raise ValueError('The final dashboard profile requires dedicated ball weights.')
     # Ultralytics predictors contain mutable state shared across sessions.
     return people, ball, Lock()
 
@@ -40,14 +37,9 @@ def cached_team_encoder(snapshot: Path, device: str):
 
 
 def load_settings() -> tuple[VideoDetectionSettings, Path]:
-    parser = argparse.ArgumentParser()
-    add_detection_arguments(parser)
-    args = parser.parse_args(['--detector-profile', 'final'])
-    if storage := os.getenv('PITCHLENS_STORAGE_ROOT'):
-        args.storage_root = Path(storage)
-    settings = video_detection_settings(args)
-    storage_root = args.storage_root or Path(json.loads(DETECTION_CONFIG.read_text(encoding='utf-8-sig'))['storage_root'])
-    snapshot = storage_root.expanduser() / 'models' / 'pretrained' / 'siglip-base-patch16-224'
+    storage = os.getenv('PITCHLENS_STORAGE_ROOT')
+    settings = video_detection_settings(storage_root=Path(storage) if storage else None)
+    snapshot = settings.storage_root / 'models' / 'pretrained' / 'siglip-base-patch16-224'
     return settings, snapshot.resolve()
 
 

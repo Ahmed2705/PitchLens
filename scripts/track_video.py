@@ -4,7 +4,7 @@ from dataclasses import asdict
 import json
 from pathlib import Path
 
-from pitchlens.ball_detector import DETECTION_CONFIG, video_detection_settings
+from pitchlens.ball_detector import video_detection_settings
 from pitchlens.cli_outputs import OutputTransaction, validate_outputs
 from pitchlens.tracking import TrackingConfig
 from pitchlens.video_annotation import load_video_detectors, opencv_mp4_writer, probe_video
@@ -58,30 +58,20 @@ def main():
     if input_info.width % 2 or input_info.height % 2:
         parser.error('Input video dimensions must be even for MP4 output')
 
-    detection = video_detection_settings(argparse.Namespace(
-        detector_profile='final', weights=None, storage_root=args.storage_root,
-        people_image_size=None, people_confidence=args.people_confidence,
-        ball_weights=None, ball_config=None,
-    ))
+    detection = video_detection_settings(storage_root=args.storage_root, people_confidence=args.people_confidence)
     people_confidence = detection.people_confidence
     if args.ball_confidence is None:
-        ball_confidence = detection.ball_config.confidence if detection.ball_config is not None else config.ball_confidence
+        ball_confidence = detection.ball_config.confidence
     else:
         ball_confidence = args.ball_confidence
     candidate_confidence = min(config.person_low, people_confidence)
     people_detector, ball_detector = load_video_detectors(
         detection, args.device, candidate_confidence=candidate_confidence,
     )
-    if ball_detector is None:
-        parser.error('The shared engine requires the configured SoccerNet-v3D ball detector.')
-
     if args.siglip_snapshot is not None:
         team_snapshot = args.siglip_snapshot.expanduser().resolve()
     else:
-        storage_root = args.storage_root or Path(
-            json.loads(DETECTION_CONFIG.read_text(encoding='utf-8-sig'))['storage_root']
-        )
-        team_snapshot = (storage_root.expanduser() / 'models' / 'pretrained' / 'siglip-base-patch16-224').resolve()
+        team_snapshot = (detection.storage_root / 'models' / 'pretrained' / 'siglip-base-patch16-224').resolve()
 
     def report_progress(done: int, total: int) -> None:
         if done == 1 or done % 100 == 0 or (total and done == total):
@@ -107,7 +97,7 @@ def main():
         report.update(
             input=str(args.input.resolve()),
             detection={
-                'profile': detection.profile,
+                'profile': 'final',  # Compatibility field in the exported report.
                 'people_weights': str(detection.people_weights),
                 'people_image_size': detection.people_image_size,
                 'people_confidence': people_confidence,

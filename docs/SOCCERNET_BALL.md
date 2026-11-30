@@ -24,9 +24,9 @@ The repository’s tagged license is GPL-2.0. The checkpoint embeds an Ultralyti
 
 This section describes the tracking CLI configuration and outputs used for the archived runs. For current tracking and annotation options, see the detection guide above.
 
-PitchLens runs both models on each original BGR frame, keeping the YOLO26s person detections and supplying only SoccerNet-v3D ball boxes to the tracker. Invalid or incompatible dedicated checkpoints fail before output creation. `--ball-weights` overrides the dedicated checkpoint or enables it with the legacy profile.
+PitchLens runs both models on each original BGR frame, keeping the YOLO26s person detections and supplying only SoccerNet-v3D ball boxes to the tracker. Invalid or incompatible dedicated checkpoints fail before output creation.
 
-The default people detector runs at 640 pixels. The dedicated model defaults to 960 pixels and a confidence cutoff of 0.15. To override dedicated inference, pass `--ball-config` with a JSON object such as `{"image_size": 1280, "confidence": 0.15}`. Image size must be a positive multiple of 32 and confidence must be in [0, 1]. Both models use the selected `--device`. The tracker still requires a ball confidence of 0.25, so candidates from 0.15 to below 0.25 appear only in raw diagnostics under the default tracking settings.
+The production people detector runs at 640 pixels, and the dedicated model runs at 960 pixels with a confidence cutoff of 0.15. The tracker still requires a ball confidence of 0.25. The earlier evaluation retained candidates below that threshold in its raw diagnostics.
 
 Ultralytics reports `xyxy` in original image pixels, and the detector clips them to the original frame boundaries. On a 1920 × 1080 FCB frame 150, the dedicated model returned approximately `(907.01, 610.46, 920.90, 624.46)` at confidence 0.16585, matching the visible ball in the review image. Scores are the model’s original [0, 1] confidence values. The archived dual-mode JSONL included `raw_ball_detections` with post-NMS candidates. The tracker can select an observed ball, carry a prediction with null confidence, or report no ball.
 
