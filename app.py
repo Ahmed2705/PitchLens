@@ -1,6 +1,5 @@
 """Local PitchLens Streamlit dashboard. Launch from the repository root."""
 
-import argparse
 import json
 import logging
 import os
@@ -10,22 +9,26 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 import time
 
+if __name__ == '__main__':
+    os.environ['ULTRALYTICS_SAFE_LOAD'] = '1'
+
 import streamlit as st
 
-os.environ.setdefault('ULTRALYTICS_SAFE_LOAD', '1')
-
 from pitchlens.automatic_team import load_automatic_team_encoder
-from pitchlens.ball_detector import DETECTION_CONFIG, VideoDetectionSettings, add_detection_arguments, video_detection_settings
+from pitchlens.ball_detector import VideoDetectionSettings, video_detection_settings
 from pitchlens.dashboard_analysis import CLASS_COLORS, TEAM_NAMES, VIDEO_SUFFIXES, DashboardResult, analyze_video
 from pitchlens.detector import CLASS_NAMES
+from pitchlens.tracking import TrackingConfig
 from pitchlens.video_annotation import load_video_detectors, probe_video
+from pitchlens.video_processing import IncompleteVideoError
 
 
 @st.cache_resource(show_spinner=False)
-def cached_detectors(settings: VideoDetectionSettings):
-    people, ball = load_video_detectors(settings, 'auto')
-    if ball is None:
-        raise ValueError('The final dashboard profile requires dedicated ball weights.')
+def cached_detectors(settings: VideoDetectionSettings, tracking_config: TrackingConfig):
+    people, ball = load_video_detectors(
+        settings, 'auto',
+        candidate_confidence=min(tracking_config.person_low, settings.people_confidence),
+    )
     # Ultralytics predictors contain mutable state shared across sessions.
     return people, ball, Lock()
 
@@ -36,20 +39,25 @@ def cached_team_encoder(snapshot: Path, device: str):
 
 
 def load_settings() -> tuple[VideoDetectionSettings, Path]:
-    parser = argparse.ArgumentParser()
-    add_detection_arguments(parser)
-    args = parser.parse_args(['--detector-profile', 'final'])
-    if storage := os.getenv('PITCHLENS_STORAGE_ROOT'):
-        args.storage_root = Path(storage)
-    settings = video_detection_settings(args)
-    storage_root = args.storage_root or Path(json.loads(DETECTION_CONFIG.read_text(encoding='utf-8-sig'))['storage_root'])
-    snapshot = storage_root.expanduser() / 'models' / 'pretrained' / 'siglip-base-patch16-224'
+    storage = os.getenv('PITCHLENS_STORAGE_ROOT')
+    settings = video_detection_settings(storage_root=Path(storage) if storage else None)
+    snapshot = settings.storage_root / 'models' / 'pretrained' / 'siglip-base-patch16-224'
     return settings, snapshot.resolve()
 
 
-def sample_videos() -> dict[str, Path]:
-    default = Path(os.getenv('PITCHLENS_STORAGE_ROOT') or 'E:/PitchLensStorage') / 'footage'
-    directory = Path(os.getenv('PITCHLENS_SAMPLE_DIR') or default).expanduser()
+def load_tracking_config() -> TrackingConfig:
+    path = Path(__file__).resolve().parent / 'configs' / 'tracking.json'
+    try:
+        values = json.loads(path.read_text(encoding='utf-8-sig'))
+        if not isinstance(values, dict):
+            raise ValueError('expected a JSON object')
+        return TrackingConfig(**values)
+    except (OSError, TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid tracking configuration ({path}): {exc}') from exc
+
+
+def sample_videos(storage_root: Path) -> dict[str, Path]:
+    directory = Path(os.getenv('PITCHLENS_SAMPLE_DIR') or storage_root / 'footage').expanduser()
     try:
         return {path.name: path for path in sorted(directory.iterdir()) if path.is_file()
                 and path.suffix.lower() in VIDEO_SUFFIXES}
@@ -102,7 +110,8 @@ def select_source(upload, sample: Path | None):
 
 
 def run_dashboard_analysis(source: Path, settings: VideoDetectionSettings, team_snapshot: Path,
-                           thresholds: tuple[float, float]) -> None:
+                           thresholds: tuple[float, float],
+                           tracking_config: TrackingConfig | None = None) -> None:
     bar = st.progress(0, text='Loading the people and ball detectors…')
     last_update = 0.0
 
@@ -117,18 +126,25 @@ def run_dashboard_analysis(source: Path, settings: VideoDetectionSettings, team_
                 bar.progress(0, text=f'Processed {done:,} frames…')
 
     try:
-        people, ball, lock = cached_detectors(settings)
+        tracking_config = tracking_config or load_tracking_config()
+        people, ball, lock = cached_detectors(settings, tracking_config)
         bar.progress(0, text=f'Preparing video analysis on {people.device}…')
         # The local dashboard shares this detector bundle across sessions. The
         # lock covers both cached detector and SigLIP calls, including team fit.
         with lock:
             result = analyze_video(source, people, ball, *thresholds, update_progress,
+                                   tracking_config=tracking_config,
                                    team_snapshot=team_snapshot, load_team_encoder=cached_team_encoder,
                                    team_progress=lambda message: bar.progress(0, text=message))
         clear_result()
         st.session_state.analysis_result = result
         st.session_state.analysis_thresholds = thresholds
-        bar.progress(1.0, text=f'Analysis complete · {result.summary.frames:,} frames')
+        status = 'Analysis complete' if result.summary.completion_status == 'complete' else 'Analysis processed'
+        bar.progress(1.0, text=f'{status} · {result.summary.frames:,} frames')
+    except IncompleteVideoError as exc:
+        clear_result()
+        bar.empty()
+        st.error(str(exc))
     except KeyboardInterrupt:
         bar.empty()
         st.warning('Analysis was interrupted. Run Analysis to try again.')
@@ -174,6 +190,8 @@ def render_charts(result: DashboardResult) -> None:
 
 
 def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> None:
+    if result.summary.completion_status == 'unverified':
+        st.warning('Source completeness could not be verified. Results cover the frames that decoded.')
     summary = result.summary
     st.subheader('Analysis results')
     st.caption(f'{summary.frames:,} frames processed  ·  {summary.elapsed_seconds:.2f} s  ·  '
@@ -184,8 +202,18 @@ def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> N
                    f'{summary.source.frame_count:,} frames.')
     for column, row in zip(st.columns(4), result.charts.classes, strict=True):
         column.metric(f'{row["Class"]} detection instances', f'{row["Detections"]:,}', border=True)
+    track_labels = ('Unique player tracks', 'Unique goalkeeper tracks', 'Unique referee tracks',
+                    'Ball tracking segments')
+    track_values = (
+        summary.unique_tracks['player'], summary.unique_tracks['goalkeeper'],
+        summary.unique_tracks['referee'], summary.ball_tracking_segments,
+    )
+    for column, (label, value) in zip(st.columns(4), zip(track_labels, track_values, strict=True), strict=True):
+        column.metric(label, f'{value:,}', border=True)
     for column, (team, name) in zip(st.columns(3), TEAM_NAMES.items(), strict=True):
         column.metric(f'{name} player detection instances', f'{result.charts.teams[team]:,}', border=True)
+    for column, (team, name) in zip(st.columns(3), TEAM_NAMES.items(), strict=True):
+        column.metric(f'{name} unique player tracks', f'{result.charts.unique_teams[team]:,}', border=True)
     team_run = result.team_analysis
     if team_run.warning:
         st.warning(team_run.warning)
@@ -193,6 +221,14 @@ def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> N
         st.caption(f'SigLIP encoder access {team_run.encoder_seconds:.3f} s  ·  '
                    f'Team preparation {team_run.preparation_seconds:.2f} s  ·  '
                    f'Camera cuts {team_run.camera_cuts}')
+    tracker = summary.people_tracker
+    st.caption(f"{tracker['backend']}  ·  GMC {tracker['gmc_method']}  ·  "
+               f"ReID {'enabled' if tracker['with_reid'] else 'disabled'}  ·  "
+               f"Device {summary.device}")
+    if summary.cuda_peak_allocated_bytes is not None:
+        allocated = summary.cuda_peak_allocated_bytes / (1024 * 1024)
+        reserved = summary.cuda_peak_reserved_bytes / (1024 * 1024)
+        st.caption(f'Peak GPU memory {allocated:.0f} MiB allocated / {reserved:.0f} MiB reserved')
     left, right = st.columns(2, gap='medium')
     with left:
         st.markdown('**Original video**')
@@ -205,8 +241,8 @@ def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> N
                                  'pitchlens-detections.csv', 'text/csv', on_click='ignore', width='stretch')
     downloads[1].download_button('Download annotated MP4', result.annotated.read_bytes(),
                                  'pitchlens-annotated.mp4', 'video/mp4', on_click='ignore', width='stretch')
-    if not summary.detections:
-        st.info('No detections met the selected thresholds. The annotated video and empty CSV are available.')
+    if not any(summary.detections.values()):
+        st.info('No detections met the selected thresholds. The annotated video and detection export are available.')
     render_charts(result)
 
 
@@ -228,14 +264,15 @@ def main() -> None:
     """)
     try:
         settings, team_snapshot = load_settings()
+        tracking_config = load_tracking_config()
     except (OSError, ValueError) as exc:
-        st.error(f'Cannot read the final detection profile. {exc}')
+        st.error(f'Cannot read the production detection settings. {exc}')
         return
     source_column, controls = st.columns((1.6, 1), gap='medium')
     with source_column.container(border=True):
         st.subheader('Video input')
         upload = st.file_uploader('Upload football footage', type=[suffix[1:] for suffix in VIDEO_SUFFIXES])
-        samples = sample_videos()
+        samples = sample_videos(settings.storage_root)
         sample = st.selectbox('Or choose a sample', samples, index=None, placeholder='Select a sample video',
                               disabled=not samples or upload is not None)
         source = select_source(upload, samples.get(sample))
@@ -251,7 +288,7 @@ def main() -> None:
         ball = st.slider('Ball confidence', .01, 1.0, settings.ball_config.confidence, .01, format='%.2f')
         run = st.button('Run Analysis', type='primary', disabled=source is None, width='stretch')
     if run and source is not None:
-        run_dashboard_analysis(source[0], settings, team_snapshot, (people, ball))
+        run_dashboard_analysis(source[0], settings, team_snapshot, (people, ball), tracking_config)
     if result := st.session_state.get('analysis_result'):
         thresholds = st.session_state.analysis_thresholds
         if thresholds != (people, ball):

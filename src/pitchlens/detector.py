@@ -17,6 +17,7 @@ os.environ.setdefault("YOLO_CONFIG_DIR", str(Path.cwd() / "outputs" / "ultralyti
 os.environ.setdefault("MPLCONFIGDIR", str(Path.cwd() / "outputs" / "matplotlib"))
 os.environ.setdefault("YOLO_AUTOINSTALL", "False")
 from ultralytics import YOLO  # noqa: E402
+from ultralytics.nn import tasks as ultralytics_tasks  # noqa: E402
 
 CLASS_NAMES = ("player", "goalkeeper", "referee", "ball")
 BALL_CLASS_ID = CLASS_NAMES.index("ball")
@@ -44,7 +45,8 @@ class Detector:
     def __init__(self, weights: str | Path, *, confidence: float = .25, iou: float = .7,
                  class_confidence: Mapping[int, float] | None = None,
                  image_size: int = 960, device: str = "auto",
-                 candidate_confidence: float | None = None, people_only: bool = False) -> None:
+                 candidate_confidence: float | None = None, people_only: bool = False,
+                 require_safe_loading: bool = False) -> None:
         path = Path(weights).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Detector weights not found: {path}. Supply an existing local checkpoint.")
@@ -74,6 +76,9 @@ class Detector:
         self.iou = float(iou)
         self.image_size = image_size
         self.people_only = people_only
+        if require_safe_loading and (not ultralytics_tasks.SAFE_LOAD or not ultralytics_tasks._SafeLoad.SUPPORTED):
+            raise RuntimeError('Restricted checkpoint loading is required for video inference. Launch the PitchLens '
+                               'entry point in a fresh process with the supported PyTorch and Ultralytics versions.')
         try:
             self._model = YOLO(str(path))
             self._class_ids = self._class_mapping()

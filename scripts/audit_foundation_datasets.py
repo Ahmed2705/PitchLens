@@ -1,4 +1,4 @@
-"""Inventory the seven supplied archives without changing their contents."""
+"""Inventory the supplied detection archives without changing their contents."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -26,14 +26,11 @@ ARCHIVES = {
     "wrkplace-football-detection": ("Football detection dataset.v1i.yolo26.zip", "raw", True),
     "ifap-football-objects": ("football-objects-detection.v5-2025-01-24-10-58am.yolo26.zip", "raw", True),
     "football-player-referee-goalkeeper": ("Football Player Referee and goalkeeper detection.v1i.yolo26.zip", "raw", True),
-    "roboflow-field-detection-v18": ("football-field-detection.v18i.yolov8.zip", "calibration", True),
-    "soccernet-calibration-2023-valid": ("valid.zip", "calibration", True),
 }
 NAMES = list(ARCHIVES)
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 ALIASES = {"soccer ball": "ball", "soccer-player": "player"}
-BUDGET = 2_500_000_000
-SOCCERNET_SHA = "9b8846782e16297a64a9f4c8e3b5bf32cfa62037dc735be79e168ada3aac0aa4"
+FOUNDATION_INVENTORY_CEILING = 2_500_000_000
 
 
 def digest(path):
@@ -85,8 +82,6 @@ def extract_archives(downloads, storage):
         target = storage / "datasets" / folder / name
         if any(path.is_symlink() or path.is_junction() for path in (target, *target.parents)):
             raise ValueError(f"Storage path redirects through a symlink or junction: {target}")
-        if name == NAMES[-1] and digest(source) != SOCCERNET_SHA:
-            raise ValueError("SoccerNet archive differs from the publisher SHA-256")
         with ZipFile(source) as archive:
             members = archive_members(archive)
             if target.exists():
@@ -131,7 +126,7 @@ def source_keys(stem):
     return stem, "", ""
 
 
-def yolo_annotations(raw, names, pose, width, height, stats):
+def yolo_annotations(raw, names, width, height, stats):
     features = []
     issues = Counter()
     seen = set()
@@ -150,10 +145,7 @@ def yolo_annotations(raw, names, pose, width, height, stats):
         if tuple([cls, *values]) in seen:
             issues["duplicate_annotation_rows"] += 1
         seen.add(tuple([cls, *values]))
-        if pose and len(values) != 100:
-            issues["bad_pose_row_length"] += 1
-            continue
-        if not pose and len(values) >= 6 and len(values) % 2 == 0:
+        if len(values) >= 6 and len(values) % 2 == 0:
             pts = np.array(values).reshape(-1, 2)
             if (pts < 0).any() or (pts > 1).any():
                 issues["polygon_outside"] += 1
@@ -161,7 +153,7 @@ def yolo_annotations(raw, names, pose, width, height, stats):
                 issues["degenerate_polygon"] += 1
             features.append((category, "polygon", values))
             continue
-        if not pose and len(values) != 4:
+        if len(values) != 4:
             issues["bad_detection_row_length"] += 1
             continue
         x, y, w, h = values[:4]
@@ -172,38 +164,7 @@ def yolo_annotations(raw, names, pose, width, height, stats):
             issues["box_over_1px" if overflow > 1.00001 else "box_within_1px"] += 1
         if category == "ball":
             stats["ball_sizes_at_640"].append(max(w*width, h*height)*640/max(width, height))
-        if pose:
-            points = np.array(values[4:]).reshape(-1, 3)
-            stats["visible_per_row"].append(int((points[:, 2] == 2).sum()))
-            for index, (px, py, vis) in enumerate(points):
-                stats["visibility_by_index"][str(index+1)][str(vis)] += 1
-                if vis not in (0, 1, 2):
-                    issues["bad_visibility"] += 1
-                if not (0 <= px <= 1 and 0 <= py <= 1):
-                    issues["pose_point_outside_image"] += 1
-                if vis == 0 and (px != 0 or py != 0):
-                    issues["unlabeled_point_with_coordinates"] += 1
-                if vis > 0 and not (x-w/2-0.001 <= px <= x+w/2+0.001
-                                    and y-h/2-0.001 <= py <= y+h/2+0.001):
-                    issues["labeled_point_outside_pose_box"] += 1
-            features.append((category, "pose", values))
-        else:
-            features.append((category, "box", values))
-    return features, issues
-
-
-def soccer_annotations(raw):
-    features = []
-    issues = Counter()
-    for category, points in json.loads(raw).items():
-        coordinates = [(point["x"], point["y"]) for point in points]
-        if len(coordinates) < 2:
-            issues["fewer_than_two_points"] += 1
-        if len(set(coordinates)) != len(coordinates):
-            issues["repeated_polyline_point"] += 1
-        if any(not (0 <= x <= 1 and 0 <= y <= 1) for x, y in coordinates):
-            issues["polyline_point_outside_image"] += 1
-        features.append((category, "polyline", coordinates))
+        features.append((category, "box", values))
     return features, issues
 
 
@@ -232,26 +193,19 @@ def audit_archive(path, name, output):
         if saved["archive"]["sha256"] != archive_sha:
             raise ValueError(f"Archive changed since checkpoint: {path}")
         return saved
-    soccer = name == NAMES[-1]
-    pose = name == NAMES[-2]
-    if soccer and archive_sha != SOCCERNET_SHA:
-        raise ValueError("SoccerNet archive differs from the publisher SHA-256")
-    stats = {"ball_sizes_at_640": [], "visible_per_row": [], "visibility_by_index": defaultdict(Counter)}
+    stats = {"ball_sizes_at_640": []}
     counts = defaultdict(Counter)
     class_images = defaultdict(Counter)
     issue_counts = Counter()
     issue_images = Counter()
-    match_counts = Counter()
     rows = []
     used_labels = set()
     with ZipFile(path) as archive:
         members = archive_members(archive)
         if bad := archive.testzip():
             raise ValueError(f"CRC failure: {bad}")
-        config = {} if soccer else yaml.safe_load(archive.read("data.yaml"))
+        config = yaml.safe_load(archive.read("data.yaml"))
         metadata = {n: archive.read(n).decode("utf-8") for n in members if n.startswith("README")}
-        match_info = json.loads(archive.read("valid/match_info.json")) if soccer else {}
-        per_match = json.loads(archive.read("valid/per_match_info.json")) if soccer else {}
         images = sorted(n for n in members if Path(n).suffix.lower() in IMAGE_SUFFIXES)
         for filename in images:
             file = Path(filename)
@@ -260,25 +214,13 @@ def audit_archive(path, name, output):
             image, phash, brightness = image_features(data)
             height, width = image.shape[:2]
             root, clip, group = source_keys(file.stem)
-            if soccer:
-                info = match_info[file.name]
-                group = " | ".join(info[k] for k in ("league", "season", "match", "date"))
-                clip = f"{group} | {info['half']} | {info['event_id']}"
-                match_counts[group] += 1
-                label = file.with_suffix(".json").as_posix()
-            else:
-                label = (file.parent.parent / "labels" / file.with_suffix(".txt").name).as_posix()
+            label = (file.parent.parent / "labels" / file.with_suffix(".txt").name).as_posix()
             if label in members:
                 used_labels.add(label)
                 raw = archive.read(label).decode("utf-8")
-                if soccer:
-                    features, issues = soccer_annotations(raw)
-                else:
-                    features, issues = yolo_annotations(raw, config["names"], pose, width, height, stats)
+                features, issues = yolo_annotations(raw, config["names"], width, height, stats)
                 if not features:
                     issues["empty_annotation"] += 1
-                if pose and len(features) != 1:
-                    issues["pose_row_count_not_one"] += 1
             else:
                 features = []
                 issues = Counter({"missing_annotation": 1})
@@ -293,11 +235,9 @@ def audit_archive(path, name, output):
                              pixel_sha256=hashlib.sha256(
                                  f"{width}x{height}:".encode() + image.tobytes()).hexdigest(),
                              phash=phash, label=label, classes=classes, issues=issues))
-        labels = {n for n in members if ("/labels/" in n and n.endswith(".txt"))
-                  or (soccer and re.fullmatch(r"valid/\d+\.json", n))}
+        labels = {n for n in members if "/labels/" in n and n.endswith(".txt")}
         ball = stats.pop("ball_sizes_at_640")
-        stats.update(ball_size_at_640=quantiles(ball), ball_under_8_at_640=sum(v < 8 for v in ball),
-                     visible_per_row=quantiles(stats["visible_per_row"]))
+        stats.update(ball_size_at_640=quantiles(ball), ball_under_8_at_640=sum(v < 8 for v in ball))
         record = dict(
             archive=dict(filename=path.name, bytes=path.stat().st_size, sha256=archive_sha,
                          crc="passed", entries=len(archive.infolist()), unique_files=len(members),
@@ -307,8 +247,6 @@ def audit_archive(path, name, output):
             resolutions=Counter(row["resolution"] for row in rows),
             images_by_split=Counter(row["split"] for row in rows),
             image_brightness=quantiles([row["brightness"] for row in rows]), **stats,
-            matches=match_counts, per_match_metadata_groups=len(per_match),
-            match_metadata_total=len(match_info),
         )
     write_json(cache, record)
     print(f"Audited {name}: {len(rows)} images", flush=True)
@@ -321,10 +259,10 @@ def pair_inventory(records, output):
     sha = defaultdict(list)
     pixels = defaultdict(list)
     stems = defaultdict(list)
-    for i, (name, row) in enumerate(combined):
+    for i, (_, row) in enumerate(combined):
         sha[row["sha256"]].append(i)
         pixels[row["pixel_sha256"]].append(i)
-        if row["group"] and name != NAMES[-1]:
+        if row["group"]:
             stems[row["stem"]].append(i)
     candidates = set()
     for start in range(0, len(hashes), 128):
@@ -346,8 +284,7 @@ def pair_inventory(records, output):
             hamming = (x["phash"] ^ y["phash"]).bit_count()
             exact = x["sha256"] == y["sha256"]
             pixel = x["pixel_sha256"] == y["pixel_sha256"]
-            stem = bool(x["group"] and y["group"] and x["stem"] == y["stem"]
-                        and NAMES[-1] not in (a, b))
+            stem = bool(x["group"] and y["group"] and x["stem"] == y["stem"])
             cross = x["split"] != y["split"]
             different = x["classes"] != y["classes"]
             writer.writerow((a, x["path"], b, y["path"], hamming, exact, pixel, stem, cross, different))
@@ -432,7 +369,7 @@ def sample_tiles(downloads, records, duplicates, output):
                 if row["group"] not in seen_groups:
                     regular.append(row)
                     seen_groups.add(row["group"])
-                if len(seen_groups) == (6 if name == NAMES[-1] else 2):
+                if len(seen_groups) == 2:
                     break
         extra = []
         for tag in ("ball", "goalkeeper"):
@@ -442,9 +379,6 @@ def sample_tiles(downloads, records, duplicates, output):
         anomalous = [r for r in pool if r["issues"] and r not in regular+extra]
         if anomalous:
             extra.append(rng.choice(anomalous))
-        if name == NAMES[-1]:
-            eligible = [r for r in pool if len(r["classes"]) > 8 and r not in regular+extra]
-            extra.extend(rng.sample(eligible, min(2, len(eligible))))
         selected[name] = [
             {"path": r["path"], "selection": "group_stratified" if i < len(regular) else "targeted"}
             for i, r in enumerate(regular+extra)
@@ -456,12 +390,10 @@ def sample_tiles(downloads, records, duplicates, output):
                 h, w = image.shape[:2]
                 if row["label"] not in archive.namelist():
                     features = []
-                elif name == NAMES[-1]:
-                    features, _ = soccer_annotations(archive.read(row["label"]))
                 else:
-                    stats = {"ball_sizes_at_640": [], "visible_per_row": [], "visibility_by_index": defaultdict(Counter)}
+                    stats = {"ball_sizes_at_640": []}
                     features, _ = yolo_annotations(archive.read(row["label"]).decode(), record["config"]["names"],
-                                                   name == NAMES[-2], w, h, stats)
+                                                   w, h, stats)
                 for category, kind, values in features:
                     color = colors.get(category, (200, 180, 40))
                     if kind == "box":
@@ -471,17 +403,9 @@ def sample_tiles(downloads, records, duplicates, output):
                         cv2.rectangle(image, p0, p1, color, max(1, w//480))
                         if category == "ball":
                             cv2.circle(image, (round(x*w), round(y*h)), max(8, w//64), color, 2)
-                    elif kind == "pose":
-                        for j, (x, y, visible) in enumerate(np.array(values[4:]).reshape(-1, 3)):
-                            if visible > 0:
-                                p = round(x*w), round(y*h)
-                                cv2.circle(image, p, 4, color, -1)
-                                cv2.putText(image, str(j+1), p, cv2.FONT_HERSHEY_SIMPLEX, 0.58,
-                                            (40, 40, 250) if visible == 1 else (255, 255, 255), 2)
                     else:
                         pts = np.round(np.array(values).reshape(-1, 2)*[w, h]).astype(np.int32)
-                        if kind == "polygon" or not category.startswith("Circle"):
-                            cv2.polylines(image, [pts], kind == "polygon", color, 2)
+                        cv2.polylines(image, [pts], True, color, 2)
                         for p in pts:
                             cv2.circle(image, p, 3, (255, 50, 230), -1)
                 short = row["path"].split("/")[-1].split(".rf.")[0]
@@ -503,6 +427,17 @@ def sample_tiles(downloads, records, duplicates, output):
             archive.close()
 
 
+def foundation_inventory(records):
+    total = sum(record['archive']['bytes'] for record in records.values())
+    overview = {name: {key: value for key, value in record.items() if key != 'rows'}
+                for name, record in records.items()}
+    return dict(datasets=overview, budget_bytes=FOUNDATION_INVENTORY_CEILING,
+                total_zip_bytes=total, remaining_bytes=FOUNDATION_INVENTORY_CEILING - total,
+                budget_scope='foundation_archive_subset',
+                budget_note='The budget fields use the historical Foundation inventory ceiling and the ZIPs in this '
+                            'report. Use the separate cumulative GSR project ledger for acquisition headroom.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--downloads", type=Path, required=True)
@@ -516,12 +451,9 @@ def main():
     if args.output:
         output = args.output
         output.mkdir(parents=True, exist_ok=True)
-        records = {name: audit_archive(args.downloads / ARCHIVES[name][0], name, output) for name in NAMES}
-        total = sum(record["archive"]["bytes"] for record in records.values())
-        overview = {name: {key: value for key, value in record.items() if key != "rows"}
-                    for name, record in records.items()}
-        write_json(output / "inventory.json", dict(datasets=overview, budget_bytes=BUDGET,
-                                                  total_zip_bytes=total, remaining_bytes=BUDGET-total))
+        records = {name: audit_archive(args.downloads / filename, name, output)
+                   for name, (filename, _, _) in ARCHIVES.items()}
+        write_json(output / "inventory.json", foundation_inventory(records))
         samples = pair_inventory(records, output)
         sample_tiles(args.downloads, records, samples, output)
         print(f"Analysis saved to {output}", flush=True)

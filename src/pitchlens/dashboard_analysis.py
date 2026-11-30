@@ -3,32 +3,27 @@
 from collections import Counter
 from collections.abc import Callable
 from contextlib import contextmanager
-import csv
 from dataclasses import dataclass
 from fractions import Fraction
 from functools import partial
-import logging
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import perf_counter
+import csv
 
 import av
 import numpy as np
 
-from pitchlens.assisted_team import SiglipEncoder
-from pitchlens.automatic_team import load_automatic_team_encoder, player_crop, prepare_automatic_teams
-from pitchlens.detector import CLASS_NAMES, Detection, Detector
-from pitchlens.tracking import PlayerAssociator
-from pitchlens.video_annotation import AnnotationResult, BoxAnnotation, VideoInfo, annotate_video, probe_video
+from pitchlens.automatic_team import load_automatic_team_encoder
+from pitchlens.detector import CLASS_NAMES, Detector
+from pitchlens.tracking import TrackingConfig
+from pitchlens.video_annotation import VideoInfo
+from pitchlens.video_processing import ProcessingSummary, process_video
 
 VIDEO_SUFFIXES = ('.mp4', '.avi', '.mov')
-CSV_FIELDS = ('frame_index', 'timestamp_seconds', 'class_name', 'confidence', 'x1', 'y1', 'x2', 'y2', 'team')
 CLASS_COLORS = ('#56e6a4', '#71c8ff', '#f5c766', '#fa87af')
-BOX_COLORS = tuple(tuple(bytes.fromhex(color[1:])[::-1]) for color in CLASS_COLORS)
 CONFIDENCE_BINS = 20
 TEAM_NAMES = {1: 'Team A', 2: 'Team B', None: 'Unknown'}
-TEAM_COLORS = {1: (255, 120, 0), 2: (220, 0, 220), None: (180, 180, 180)}
 
 
 @dataclass(frozen=True)
@@ -38,6 +33,7 @@ class DetectionCharts:
     confidence: list[dict]
     bucket_seconds: int
     teams: dict[int | None, int]
+    unique_teams: dict[int | None, int]
 
 
 @dataclass(frozen=True)
@@ -54,7 +50,7 @@ class DashboardResult:
     original: Path
     annotated: Path
     detections_csv: Path
-    summary: AnnotationResult
+    summary: ProcessingSummary
     charts: DetectionCharts
     team_analysis: TeamAnalysis
 
@@ -107,7 +103,7 @@ def can_preview_original(path: Path) -> bool:
         return False
 
 
-def summarize_detections(path: Path, summary: AnnotationResult) -> DetectionCharts:
+def summarize_detections(path: Path, summary: ProcessingSummary) -> DetectionCharts:
     """Build bounded class, time and confidence buckets from the exported records."""
     bucket_seconds = max(1, math.ceil(summary.frames / summary.source.fps / 120))
     final_bucket = int((summary.frames - 1) / summary.source.fps / bucket_seconds)
@@ -115,16 +111,29 @@ def summarize_detections(path: Path, summary: AnnotationResult) -> DetectionChar
     activity: Counter[tuple[int, str]] = Counter()
     confidence: Counter[tuple[int, str]] = Counter()
     teams: Counter[int | None] = Counter()
+    team_votes: dict[tuple[int, str], Counter[int]] = {}
     with path.open(encoding='utf-8', newline='') as records:
         for record in csv.DictReader(records):
             name = record['class_name']
+            if name == 'player' and record.get('track_id'):
+                track_key = (int(record['segment']), record['track_id'])
+                votes = team_votes.setdefault(track_key, Counter())
+                if record['team']:
+                    votes[int(record['team'])] += 1
+            if record.get('detection_counted', '1') not in ('1', 'true', 'True'):
+                continue
             bucket = int(float(record['timestamp_seconds']) / bucket_seconds)
             score = min(CONFIDENCE_BINS - 1, int(float(record['confidence']) * CONFIDENCE_BINS))
             totals[name] += 1
             activity[bucket, name] += 1
             confidence[score, name] += 1
             if name == 'player':
-                teams[int(record['team']) if record['team'] else None] += 1
+                team = int(record['team']) if record['team'] else None
+                teams[team] += 1
+    unique_teams: Counter[int | None] = Counter(
+        max(votes, key=votes.get) if votes else None
+        for votes in team_votes.values()
+    )
     classes = [{'Class': name.title(), 'Detections': totals[name]} for name in CLASS_NAMES]
     timeline = [
         {'Class': name.title(), 'Time': bucket * bucket_seconds, 'Detections': activity[bucket, name]}
@@ -135,7 +144,11 @@ def summarize_detections(path: Path, summary: AnnotationResult) -> DetectionChar
          'End': (bucket + 1) / CONFIDENCE_BINS, 'Detections': confidence[bucket, name]}
         for bucket in range(CONFIDENCE_BINS) for name in CLASS_NAMES
     ]
-    return DetectionCharts(classes, timeline, histogram, bucket_seconds, {team: teams[team] for team in TEAM_NAMES})
+    return DetectionCharts(
+        classes, timeline, histogram, bucket_seconds,
+        {team: teams[team] for team in TEAM_NAMES},
+        {team: unique_teams[team] for team in TEAM_NAMES},
+    )
 
 
 def analyze_video(
@@ -146,8 +159,9 @@ def analyze_video(
     ball_confidence: float,
     progress: Callable[[int, int], None],
     *,
+    tracking_config: TrackingConfig | None = None,
     team_snapshot: Path | None = None,
-    load_team_encoder: Callable[[Path, str], SiglipEncoder] = load_automatic_team_encoder,
+    load_team_encoder=load_automatic_team_encoder,
     team_progress: Callable[[str], None] | None = None,
 ) -> DashboardResult:
     """Run both cached models and keep only complete dashboard artifacts."""
@@ -157,70 +171,14 @@ def analyze_video(
     export = root / 'detections.csv'
     keep = False
     try:
-        classifier = associator = None
-        warning = None
-        encoder_seconds = preparation_seconds = 0.
-        camera_cuts = 0
-        if team_snapshot is not None:
-            if team_progress:
-                team_progress('Loading SigLIP encoder…')
-            start = perf_counter()
-            try:
-                encoder = load_team_encoder(team_snapshot, people.device)
-                encoder_seconds = perf_counter() - start
-                if team_progress:
-                    team_progress('Fitting Teams…')
-                fit_start = perf_counter()
-                classifier = prepare_automatic_teams(source, people, team_snapshot, encoder=encoder)
-                associator = PlayerAssociator(probe_video(source).fps)
-                preparation_seconds = perf_counter() - fit_start
-            except Exception as exc:
-                warning = f'Team setup failed. Players will be marked Unknown. {exc}'
-                logging.warning('PitchLens team setup failed', exc_info=True)
-
         original = source if can_preview_original(source) else root / 'original.mp4'
         preview = partial(h264_writer, original) if original != source else None
-        frame_teams: list[int | None] = []
-        with export.open('x', encoding='utf-8', newline='') as file:
-            writer = csv.writer(file)
-            writer.writerow(CSV_FIELDS)
-
-            def annotate_teams(frame: np.ndarray, index: int, detections: list[Detection]) -> list[BoxAnnotation]:
-                nonlocal warning, frame_teams, camera_cuts
-                frame_teams = [None] * len(detections)
-                if warning is None and classifier is not None and associator is not None:
-                    try:
-                        tracked, positions = associator.update(frame, index, detections)
-                        camera_cuts += tracked.camera_cut
-                        labels = classifier.update(frame, tracked)
-                        for position, label in zip(positions, labels, strict=True):
-                            player = detections[position]
-                            # A cached team also needs a usable current detection for this overlay.
-                            if (label is not None and player.confidence >= classifier.config.min_detection_confidence
-                                    and player_crop(frame, player.xyxy) is not None):
-                                frame_teams[position] = label
-                    except Exception as exc:
-                        frame_teams = [None] * len(detections)
-                        warning = f'Team assignment stopped at frame {index + 1:,}. Remaining players are Unknown. {exc}'
-                        logging.warning('PitchLens team assignment failed on frame %s', index + 1, exc_info=True)
-                return [
-                    BoxAnnotation(f'Player · {TEAM_NAMES[team]}', TEAM_COLORS[team]) if box.class_id == 0
-                    else BoxAnnotation(CLASS_NAMES[box.class_id].title(), BOX_COLORS[box.class_id])
-                    for box, team in zip(detections, frame_teams, strict=True)
-                ]
-
-            def record_frame(index, timestamp, detections, _frame, info):
-                writer.writerows(
-                    (index, timestamp, CLASS_NAMES[box.class_id], box.confidence, *box.xyxy, team)
-                    for box, team in zip(detections, frame_teams, strict=True)
-                )
-                progress(index + 1, info.frame_count)
-
-            summary = annotate_video(
-                source, partial(people.detect, confidence=people_confidence),
-                partial(ball.detect, confidence=ball_confidence), partial(h264_writer, annotated),
-                before_draw=annotate_teams, on_frame=record_frame, original_writer=preview,
-            )
+        summary = process_video(
+            source, people, ball, partial(h264_writer, annotated), original_writer=preview,
+            csv_path=export, people_confidence=people_confidence, ball_confidence=ball_confidence,
+            tracking_config=tracking_config, team_snapshot=team_snapshot, progress=progress,
+            team_progress=team_progress, load_team_encoder=load_team_encoder,
+        )
         for path in (annotated,) if preview is None else (annotated, original):
             try:
                 with av.open(str(path)) as container:
@@ -229,7 +187,12 @@ def analyze_video(
                         raise RuntimeError(f'Video encoding produced an incomplete file: {path.name}')
             except (av.FFmpegError, IndexError) as exc:
                 raise RuntimeError(f'Cannot verify the encoded video: {path.name}') from exc
-        team_analysis = TeamAnalysis(encoder_seconds, preparation_seconds, camera_cuts, warning)
+        team_analysis = TeamAnalysis(
+            summary.team_encoder_seconds,
+            max(0., summary.team_setup_seconds - summary.team_encoder_seconds),
+            summary.camera_cuts,
+            summary.team_warning,
+        )
         result = DashboardResult(temporary, original, annotated, export, summary,
                                  summarize_detections(export, summary), team_analysis)
         keep = True

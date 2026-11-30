@@ -10,9 +10,6 @@ from pitchlens.camera_cut import is_hard_cut, thumbnail
 from pitchlens.detector import Detection  # Configure Ultralytics before importing its tracking modules.
 from ultralytics.engine.results import Boxes
 from ultralytics.trackers.bot_sort import BOTSORT
-from ultralytics.trackers.byte_tracker import BYTETracker
-
-PEOPLE_TRACKERS = ('botsort', 'bytetrack')
 
 
 @dataclass(frozen=True)
@@ -28,11 +25,8 @@ class TrackingConfig:
     cut_threshold: float = 0.32
     trajectory_seconds: float = 1.0
     cut_appearance_threshold: float = 0.055
-    people_tracker: str = 'botsort'
 
     def __post_init__(self):
-        if self.people_tracker not in PEOPLE_TRACKERS:
-            raise ValueError("people_tracker must be 'botsort' or 'bytetrack'")
         for name in ('person_low', 'person_high', 'person_new', 'person_match', 'ball_confidence',
                      'ball_gate_fraction', 'cut_threshold', 'cut_appearance_threshold'):
             value = getattr(self, name)
@@ -81,46 +75,6 @@ def _new_botsort(fps: float, config: TrackingConfig) -> BOTSORT:
     return BOTSORT(args)
 
 
-class PlayerAssociator:
-    """Supply temporary outfield IDs and original detection positions for team classification."""
-
-    def __init__(self, fps: float, config: TrackingConfig | None = None):
-        self.config = config or TrackingConfig()
-        self.tracker = _new_botsort(fps, self.config)
-        self.previous: np.ndarray | None = None
-        self.segment = 0
-        self.track_id_offset = self.largest_track_id = 0
-
-    def update(self, frame: np.ndarray, frame_index: int,
-               detections: list[Detection]) -> tuple[FrameTracks, list[int]]:
-        current = thumbnail(frame)
-        cut = self.previous is not None and is_hard_cut(
-            self.previous, current, appearance_threshold=self.config.cut_appearance_threshold,
-            low_detail_threshold=self.config.cut_threshold)
-        if cut:
-            self.segment += 1
-            self.track_id_offset = self.largest_track_id
-            self.tracker.reset()
-        self.previous = current
-
-        player_indices = [index for index, detection in enumerate(detections) if detection.class_id == 0]
-        rows = [[*detections[index].xyxy, detections[index].confidence, 0] for index in player_indices]
-        boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), frame.shape[:2])
-        tracks, associated_indices = [], []
-        # Motion compensation needs the unannotated frame, even without boxes.
-        for row in self.tracker.update(boxes, img=frame):
-            input_index = int(row[-1])
-            if input_index != row[-1] or not 0 <= input_index < len(player_indices):
-                raise ValueError('BoT-SORT returned an invalid player detection index')
-            index = player_indices[input_index]
-            detection = detections[index]
-            track_id = self.track_id_offset + int(row[4])
-            self.largest_track_id = max(self.largest_track_id, track_id)
-            tracks.append(Track(detection.xyxy, detection.class_id, track_id, detection.confidence, True))
-            associated_indices.append(index)
-        return FrameTracks(frame_index, self.segment, bool(cut), tuple(tracks), ()), associated_indices
-
-
 class Tracker:
     """Separate tracker instances per person class and a gated ball predictor.
 
@@ -135,12 +89,7 @@ class Tracker:
         self.reset()
 
     def _reset_segment(self):
-        c = self.config
-        if c.people_tracker == 'botsort':
-            self.people = [_new_botsort(self.fps, c) for _ in range(3)]
-        else:
-            args = _person_tracker_args(self.fps, c)
-            self.people = [BYTETracker(args) for _ in range(3)]
+        self.people = [_new_botsort(self.fps, self.config) for _ in range(3)]
         self.ball = None
         self.velocity = np.zeros(2)
         self.gap = 0
@@ -151,8 +100,12 @@ class Tracker:
         self.frame_index = 0
         self.track_id_offset = 0
         self.largest_track_id = 0
+        self.ball_tracking_segments = 0
         self.previous = None
         self.shape = None
+        self.detection_indices: dict[tuple[int, int], int] = {}
+        self.ball_detection_index: int | None = None
+        self._last_ball_candidate: Detection | None = None
         self._reset_segment()
 
     def update(self, frame: np.ndarray, detections: list[Detection]) -> FrameTracks:
@@ -160,6 +113,9 @@ class Tracker:
             raise ValueError('frame must be a nonempty HxWx3 uint8 array')
         if self.shape is not None and frame.shape != self.shape:
             raise ValueError('frame dimensions changed; reset before a new video')
+        self.detection_indices.clear()
+        self.ball_detection_index = None
+        self._last_ball_candidate = None
         h, w = frame.shape[:2]
         for d in detections:
             if not isinstance(d, Detection) or isinstance(d.class_id, bool) or d.class_id not in range(4) or not math.isfinite(d.confidence) or not 0 <= d.confidence <= 1 or len(d.xyxy) != 4 or not all(math.isfinite(x) for x in d.xyxy) or not (0 <= d.xyxy[0] < d.xyxy[2] <= w and 0 <= d.xyxy[1] < d.xyxy[3] <= h):
@@ -176,11 +132,15 @@ class Tracker:
         self.shape = frame.shape
         result = []
         # BoT-SORT needs unannotated source frames, including frames without boxes.
-        motion_frame = frame if self.config.people_tracker == 'botsort' else None
         for cls, tracker in enumerate(self.people):
-            rows = [[*d.xyxy, d.confidence, cls] for d in detections if d.class_id == cls]
+            class_detections = [(index, detection) for index, detection in enumerate(detections)
+                                if detection.class_id == cls]
+            rows = [[*detection.xyxy, detection.confidence, cls] for _, detection in class_detections]
             boxes = Boxes(np.asarray(rows, dtype=np.float32).reshape(-1, 6), (h, w))
-            for row in tracker.update(boxes, img=motion_frame):
+            for row in tracker.update(boxes, img=frame):
+                local_index = int(row[-1])
+                if local_index != row[-1] or not 0 <= local_index < len(class_detections):
+                    raise ValueError('people tracker returned an invalid detection index')
                 x1, y1, x2, y2 = row[:4]
                 xyxy = (max(0., min(float(x1), w)), max(0., min(float(y1), h)),
                         max(0., min(float(x2), w)), max(0., min(float(y2), h)))
@@ -188,7 +148,13 @@ class Tracker:
                     track_id = self.track_id_offset + int(row[4])
                     self.largest_track_id = max(self.largest_track_id, track_id)
                     result.append(Track(xyxy, cls, track_id, float(row[5]), True))
-        ball = self._update_ball([d for d in detections if d.class_id == 3 and d.confidence >= self.config.ball_confidence], w, h)
+                    self.detection_indices[(cls, track_id)] = class_detections[local_index][0]
+        ball_candidates = [(index, detection) for index, detection in enumerate(detections)
+                           if detection.class_id == 3 and detection.confidence >= self.config.ball_confidence]
+        ball = self._update_ball([detection for _, detection in ball_candidates], w, h)
+        if ball is not None and ball.observed and self._last_ball_candidate is not None:
+            self.ball_detection_index = next((index for index, detection in ball_candidates
+                                              if detection is self._last_ball_candidate), None)
         if ball is not None:
             result.append(ball)
         output = FrameTracks(self.frame_index, self.segment, bool(cut), tuple(result), tuple(self.trajectory),
@@ -197,6 +163,8 @@ class Tracker:
         return output
 
     def _update_ball(self, candidates, width, height):
+        self._last_ball_candidate = None
+
         def center(d):
             x1, y1, x2, y2 = d.xyxy
             return np.array([(x1+x2)/2, (y1+y2)/2])
@@ -219,6 +187,9 @@ class Tracker:
             if viable:
                 chosen = min(viable, key=lambda item: item[1] / gate + (1 - item[0].confidence))[0]
         if chosen is not None:
+            if self.ball is None:
+                self.ball_tracking_segments += 1
+            self._last_ball_candidate = chosen
             position = center(chosen)
             if self.ball is not None:
                 # Velocity is measured from the last predicted state; smoothing limits jitter.

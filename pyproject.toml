@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "pitchlens"
 version = "0.1.0"
-description = "AI-powered football tracking and match analysis from match footage."
+description = "AI-powered football detection and tracking from match footage."
 readme = "README.md"
 requires-python = ">=3.13,<3.14"
 dependencies = [
@@ -19,8 +19,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dashboard = ["streamlit==1.67.0", "av==19.0.2"]
-assisted = ["transformers==5.24.1"]
-teams = ["transformers==5.24.1", "umap-learn==0.6.0", "scikit-learn==1.9.1"]
+teams = ["transformers==5.24.1", "umap-learn==0.6.0", "scikit-learn==1.9.1", "Pillow==13.0.0"]
+research = ["PyYAML==6.0.4", "Requests==2.34.2", "urllib3==2.8.0"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
