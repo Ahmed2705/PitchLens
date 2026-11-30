@@ -1,6 +1,6 @@
 # PitchLens
 
-PitchLens is a solo university project for an AI-powered football detection and tracking system.
+PitchLens is a university project for an AI-powered football detection and tracking system.
 
 ## Project objectives
 
