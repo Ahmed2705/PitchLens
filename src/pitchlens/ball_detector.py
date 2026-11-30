@@ -20,13 +20,15 @@ class BallDetectorConfig:
 class BallDetector(Detector):
     """Load a local one-class Ultralytics ball detection checkpoint."""
 
-    def __init__(self, weights: str | Path, config: BallDetectorConfig, *, device: str) -> None:
+    def __init__(self, weights: str | Path, config: BallDetectorConfig, *, device: str,
+                 require_safe_loading: bool = False) -> None:
         path = Path(weights).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"Dedicated ball checkpoint not found: {path}. "
                                     "Use --storage-root or --ball-weights to locate the local checkpoint.")
         try:
-            super().__init__(path, confidence=config.confidence, image_size=config.image_size, device=device)
+            super().__init__(path, confidence=config.confidence, image_size=config.image_size, device=device,
+                             require_safe_loading=require_safe_loading)
         except Exception as exc:
             raise RuntimeError(f"Cannot load dedicated ball checkpoint {path}: {type(exc).__name__}: {exc}") from exc
 

@@ -16,7 +16,6 @@ At confidence 0.25 on IFAP, Candidate V2 matched 58 of 308 goalkeepers and 197 o
 From the project root, use a new output stem in an existing directory:
 
 ```powershell
-$env:ULTRALYTICS_SAFE_LOAD = '1'
 .\.venv\Scripts\python.exe scripts/track_video.py `
   --input 'E:\PitchLensStorage\footage\passes2.mp4' `
   --output 'E:\PitchLensStorage\outputs\passes2-tracked.mp4' --device auto
@@ -29,6 +28,8 @@ The tracking CLI accepts `--storage-root`, `--people-confidence` and `--ball-con
 - `--device auto` uses CUDA when available and otherwise uses CPU.
 
 The tracking and annotation JSON reports retain the value `final` in their existing profile fields for compatibility. There is one production configuration.
+
+All three production launchers enable `ULTRALYTICS_SAFE_LOAD` before importing Ultralytics. Both approved models were verified with Ultralytics 8.4.218 using `weights_only=True`. Unsupported checkpoints or runtimes fail explicitly. Research training and resume keep their existing loading behavior and require trusted local checkpoints.
 
 The annotation runner displays people detections at the operational confidence threshold. The tracking runner also passes people candidates down to the configured `person_low` (0.10 by default) to the selected [people tracker](TRACKING.md). Established tracks can use those candidates, so track confidence may be below 0.25. The tracker still admits ball candidates at 0.25 or higher, while raw dedicated ball diagnostics go down to 0.15. Tracking and downstream JSONL fields are unchanged, and the run summary records detector settings and candidate counts.
 
@@ -160,4 +161,4 @@ The final 25-image test at 960 pixels and 0.25 confidence produced macro precisi
 
 At this threshold the model missed eight balls and produced three false ball detections. Twenty-one referee boxes were classified as players. The frame benchmark measured 54.06 FPS, with 128,099,840 bytes peak allocated and 148,897,792 bytes peak reserved by PyTorch during inference. Several provisional aggregate targets and the goalkeeper AP50 target were not met. The very small, correlated single-stadium test set, particularly its five goalkeeper boxes, means these numbers should not be generalized to new broadcasts without further independent evaluation. See [PROGRESS.md](PROGRESS.md#initial-video-check) for the initial unlabelled video check.
 
-For a new local video, use `python scripts/annotate_video.py --input INPUT --output OUTPUT.mp4`. Use a fresh output stem. The script writes a silent MP4 with frame detections, a contact sheet and a JSON summary.
+For a new local video, use `python scripts/annotate_video.py --input INPUT --output OUTPUT.mp4`. Use a fresh output stem in an existing directory that supports hard links. The script stages the silent MP4 with frame detections, contact sheet and JSON summary, then publishes them without replacing files. Rerun with the same output stem to recover an interrupted publication.

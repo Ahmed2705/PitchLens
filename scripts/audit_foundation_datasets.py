@@ -30,7 +30,7 @@ ARCHIVES = {
 NAMES = list(ARCHIVES)
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
 ALIASES = {"soccer ball": "ball", "soccer-player": "player"}
-BUDGET = 2_500_000_000
+FOUNDATION_INVENTORY_CEILING = 2_500_000_000
 
 
 def digest(path):
@@ -427,6 +427,17 @@ def sample_tiles(downloads, records, duplicates, output):
             archive.close()
 
 
+def foundation_inventory(records):
+    total = sum(record['archive']['bytes'] for record in records.values())
+    overview = {name: {key: value for key, value in record.items() if key != 'rows'}
+                for name, record in records.items()}
+    return dict(datasets=overview, budget_bytes=FOUNDATION_INVENTORY_CEILING,
+                total_zip_bytes=total, remaining_bytes=FOUNDATION_INVENTORY_CEILING - total,
+                budget_scope='foundation_archive_subset',
+                budget_note='The budget fields use the historical Foundation inventory ceiling and the ZIPs in this '
+                            'report. Use the separate cumulative GSR project ledger for acquisition headroom.')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--downloads", type=Path, required=True)
@@ -442,11 +453,7 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         records = {name: audit_archive(args.downloads / filename, name, output)
                    for name, (filename, _, _) in ARCHIVES.items()}
-        total = sum(record["archive"]["bytes"] for record in records.values())
-        overview = {name: {key: value for key, value in record.items() if key != "rows"}
-                    for name, record in records.items()}
-        write_json(output / "inventory.json", dict(datasets=overview, budget_bytes=BUDGET,
-                                                  total_zip_bytes=total, remaining_bytes=BUDGET-total))
+        write_json(output / "inventory.json", foundation_inventory(records))
         samples = pair_inventory(records, output)
         sample_tiles(args.downloads, records, samples, output)
         print(f"Analysis saved to {output}", flush=True)

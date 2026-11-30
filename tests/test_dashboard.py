@@ -1,7 +1,9 @@
 """Exercise the dashboard against short generated media and deterministic detectors."""
 
+from contextlib import nullcontext
 import csv
 import importlib.util
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -272,6 +274,89 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(settings.ball_weights, root / 'models/pretrained/yolo-sn-ball-opt.pt')
         self.assertEqual(settings.ball_config, BallDetectorConfig(image_size=960, confidence=.15))
         self.assertEqual(snapshot, root / 'models/pretrained/siglip-base-patch16-224')
+
+    def test_samples_follow_configured_storage_and_explicit_override(self):
+        from app import load_settings, sample_videos
+        from pitchlens.ball_detector import DETECTION_CONFIG
+
+        values = json.loads(DETECTION_CONFIG.read_bytes())
+        default = Path(values['storage_root']).resolve()
+        alternate = self.root / 'alternate'
+        footage = alternate / 'footage'
+        footage.mkdir(parents=True)
+        sample = footage / 'alternate.mp4'
+        sample.touch()
+        with patch.dict(os.environ, {'PITCHLENS_STORAGE_ROOT': '', 'PITCHLENS_SAMPLE_DIR': ''}):
+            settings, _ = load_settings()
+            self.assertEqual(settings.storage_root, default)
+            with patch.object(Path, 'iterdir', autospec=True, return_value=iter(())) as list_samples:
+                self.assertEqual(sample_videos(settings.storage_root), {})
+            list_samples.assert_called_once_with(default / 'footage')
+
+            alternate_config = self.root / 'detection.json'
+            alternate_config.write_text(json.dumps({**values, 'storage_root': str(alternate)}), encoding='utf-8')
+            with patch('pitchlens.ball_detector.DETECTION_CONFIG', alternate_config):
+                settings, _ = load_settings()
+            self.assertEqual(sample_videos(settings.storage_root), {sample.name: sample})
+            self.assertEqual(sample_videos(self.root / 'missing-storage'), {})
+            with patch.dict(os.environ, {'PITCHLENS_SAMPLE_DIR': str(self.root)}):
+                self.assertEqual(sample_videos(settings.storage_root), {self.source.name: self.source})
+
+    def test_dashboard_reports_early_stop_and_removes_incomplete_results(self):
+        st.cache_resource.clear()
+        self.addCleanup(st.cache_resource.clear)
+        app_path = Path(__file__).resolve().parents[1] / 'app.py'
+        capture = Mock()
+        frame = np.zeros((64, 96, 3), np.uint8)
+        capture.get.side_effect = [0., 100.]
+        capture.set.return_value = True
+        capture.read.side_effect = [(True, frame), (False, None), (True, frame.copy())]
+        temporary = TemporaryDirectory(dir=self.root)
+        self.addCleanup(temporary.cleanup)
+        with (patch.dict(os.environ, {'PITCHLENS_SAMPLE_DIR': str(self.root)}),
+              patch('pitchlens.video_annotation.load_video_detectors',
+                    return_value=(StubDetector([]), StubDetector([]))),
+              patch('pitchlens.automatic_team.load_automatic_team_encoder', side_effect=FileNotFoundError('test snapshot')),
+              patch('pitchlens.video_processing.logging.warning')):
+            app = AppTest.from_file(str(app_path)).run()
+            app.selectbox[0].select(self.source.name).run()
+            app.button[0].click().run()
+            self.assertTrue(app.get('download_button'))
+            previous = app.session_state['analysis_result'].annotated
+            with (patch('pitchlens.video_processing.open_video',
+                        return_value=nullcontext((capture, VideoInfo(10., 96, 64, 3)))),
+                  patch('pitchlens.video_processing._declared_frame_count', return_value=(None, False)),
+                  patch('pitchlens.dashboard_analysis.TemporaryDirectory', return_value=temporary)):
+                app.button[0].click().run()
+        self.assertIn('Incomplete source video', app.error[0].value)
+        self.assertFalse(app.get('download_button'))
+        self.assertFalse(previous.exists())
+        self.assertFalse(Path(temporary.name).exists())
+
+    def test_dashboard_labels_results_when_source_completeness_is_unverified(self):
+        st.cache_resource.clear()
+        self.addCleanup(st.cache_resource.clear)
+        app_path = Path(__file__).resolve().parents[1] / 'app.py'
+        capture = Mock()
+        capture.get.return_value = 0.
+        capture.set.return_value = False
+        capture.read.side_effect = [(True, np.zeros((64, 96, 3), np.uint8)), (False, None)]
+        with (patch.dict(os.environ, {'PITCHLENS_SAMPLE_DIR': str(self.root)}),
+              patch('pitchlens.video_annotation.load_video_detectors',
+                    return_value=(StubDetector([]), StubDetector([]))),
+              patch('pitchlens.automatic_team.load_automatic_team_encoder', side_effect=FileNotFoundError('test snapshot')),
+              patch('pitchlens.video_processing.logging.warning'),
+              patch('pitchlens.video_processing.open_video',
+                    return_value=nullcontext((capture, VideoInfo(10., 96, 64, 0))))):
+            app = AppTest.from_file(str(app_path)).run()
+            app.selectbox[0].select(self.source.name).run()
+            app.button[0].click().run()
+        self.assertFalse(app.error)
+        self.assertTrue(app.get('download_button'))
+        result = app.session_state['analysis_result']
+        self.addCleanup(result.temporary.cleanup)
+        self.assertEqual(result.summary.completion_status, 'unverified')
+        self.assertTrue(any('Source completeness could not be verified' in warning.value for warning in app.warning))
 
     def test_zero_detection_result_shows_an_accurate_empty_state(self):
         st.cache_resource.clear()

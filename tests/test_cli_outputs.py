@@ -17,7 +17,7 @@ import numpy as np
 
 from pitchlens.cli_outputs import OutputTransaction, RecoveryError, validate_outputs
 from pitchlens.video_annotation import VideoInfo, opencv_mp4_writer, probe_video
-from pitchlens.video_processing import CSV_FIELDS, process_video
+from pitchlens.video_processing import CSV_FIELDS, IncompleteVideoError, process_video
 from scripts import track_video
 
 
@@ -155,6 +155,26 @@ class CliOutputTests(unittest.TestCase):
             self.run_cli()
         self.assertEqual(capture.read.call_count, 3)
         self.assert_clean()
+
+    def test_incomplete_source_leaves_no_published_or_staged_artifacts(self):
+        capture = Mock()
+        frame = np.zeros((64, 96, 3), np.uint8)
+        capture.get.side_effect = [0., 100.]
+        capture.set.return_value = True
+        capture.read.side_effect = [(True, frame), (False, None), (True, frame.copy())]
+        with (patch('pitchlens.video_processing.open_video',
+                    return_value=nullcontext((capture, VideoInfo(10., 96, 64, 3)))),
+              patch('pitchlens.video_processing._declared_frame_count', return_value=(None, False)),
+              self.assertRaisesRegex(IncompleteVideoError, 'a later source frame could still be decoded')):
+            self.run_cli()
+        self.assert_clean()
+
+    def test_intentional_cli_limit_is_in_published_summary(self):
+        self.args.extend(('--max-frames', '1'))
+        self.run_cli()
+        report = json.loads(self.outputs[3].read_text(encoding='utf-8'))
+        self.assertEqual((report['frames'], report['completion_status']), (1, 'frame_limited'))
+        self.assert_clean(published=self.outputs)
 
     def test_rejects_invalid_artifacts_before_publication(self):
         csv_header = ','.join(CSV_FIELDS) + '\n'
@@ -316,11 +336,11 @@ with (patch.object(track_video, 'load_video_detectors', return_value=(detector, 
     def test_cleanup_failure_recovers_after_stage_has_been_removed(self):
         original = OutputTransaction._remove_stage
 
-        def stop_cleanup(stage, identity):
-            original(stage, identity)
+        def stop_cleanup(transaction, stage, identity):
+            original(transaction, stage, identity)
             raise OSError('cleanup interrupted')
 
-        with (patch.object(OutputTransaction, '_remove_stage', side_effect=stop_cleanup),
+        with (patch.object(OutputTransaction, '_remove_stage', autospec=True, side_effect=stop_cleanup),
               self.assertRaisesRegex(OSError, 'cleanup interrupted')):
             self.run_cli()
         self.assertTrue(self.transaction.manifest.is_file())

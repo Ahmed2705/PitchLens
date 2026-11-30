@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack
 import csv
 from dataclasses import asdict, dataclass
 import json
 import logging
 import math
+from os import SEEK_END
 from pathlib import Path
+import struct
 from time import perf_counter
+from typing import BinaryIO, Literal
 
 import cv2
 import numpy as np
@@ -40,6 +43,7 @@ ProgressCallback = Callable[[int, int], None]
 TeamProgressCallback = Callable[[str], None]
 EncoderLoader = Callable[[Path, str], object]
 TeamPreparer = Callable[..., AutomaticTeamClassifier]
+CompletionStatus = Literal['complete', 'frame_limited', 'unverified']
 
 
 @dataclass(frozen=True)
@@ -66,10 +70,108 @@ class ProcessingSummary:
     device: str
     cuda_peak_allocated_bytes: int | None
     cuda_peak_reserved_bytes: int | None
+    completion_status: CompletionStatus = 'unverified'
 
     @property
     def processing_fps(self) -> float:
         return self.frames / self.elapsed_seconds if self.elapsed_seconds > 0 else 0.0
+
+
+class IncompleteVideoError(ValueError):
+    """The source appears to contain frames beyond the decoded output."""
+
+
+def _box_headers(
+    stream: BinaryIO, start: int, end: int, *, top_level: bool = False,
+) -> Iterator[tuple[bytes, int, int]]:
+    """Yield box types and payload bounds, skipping payloads by seeking."""
+    for _ in range(4096):
+        if start == end:
+            return
+        if end - start < 8:
+            raise ValueError('Truncated ISO BMFF box header')
+        stream.seek(start)
+        size, kind = struct.unpack('>I4s', stream.read(8))
+        header_size = 8
+        if size == 1:
+            if end - start < 16:
+                raise ValueError('Truncated extended ISO BMFF box header')
+            size, = struct.unpack('>Q', stream.read(8))
+            header_size = 16
+        elif size == 0 and top_level:
+            size = end - start
+        if kind == b'uuid':
+            header_size += 16
+        if not header_size <= size <= end - start:
+            raise ValueError('Invalid ISO BMFF box size')
+        yield kind, start + header_size, start + size
+        start += size
+    if start != end:
+        raise ValueError('ISO BMFF header inspection limit exceeded')
+
+
+def _has_nonfragmented_movie_header(source: Path) -> bool:
+    """Accept a bounded ISO BMFF layout with one movie header and no fragments."""
+    try:
+        with source.open('rb') as stream:
+            end = stream.seek(0, SEEK_END)
+            found_movie = False
+            for kind, payload, box_end in _box_headers(stream, 0, end, top_level=True):
+                if kind == b'moof':
+                    return False
+                if kind == b'moov':
+                    if found_movie or any(child == b'mvex' for child, _, _ in _box_headers(stream, payload, box_end)):
+                        return False
+                    found_movie = True
+            return found_movie
+    except (OSError, ValueError, struct.error):
+        return False
+
+
+def _declared_frame_count(source: Path) -> tuple[int | None, bool]:
+    """Read a single stream's frame count and whether it can establish completeness."""
+    try:
+        import av
+    except ImportError:
+        return None, False
+    try:
+        with av.open(str(source)) as container:
+            if len(container.streams.video) == 1 and container.streams.video[0].frames > 0:
+                count = container.streams.video[0].frames
+                # PyAV can expose only the initial sample-table count for a
+                # fragmented movie, even if its later fragments are absent.
+                is_iso_bmff = {'mov', 'mp4', 'm4a', '3gp', '3g2', 'mj2'}.intersection(container.format.name.split(','))
+                return count, not is_iso_bmff or _has_nonfragmented_movie_header(source)
+    except (av.FFmpegError, OSError):
+        pass
+    return None, False
+
+
+def _source_completion(source: Path, capture, info: VideoInfo, frames: int, max_frames: int | None,
+                       first_ms: float, last_ms: float) -> CompletionStatus:
+    if max_frames == frames:
+        return 'frame_limited'
+    declared, usable_for_completion = _declared_frame_count(source)
+    if usable_for_completion and declared == frames and info.frame_count in (0, frames):
+        return 'complete'
+    if max(info.frame_count, declared or 0) <= frames:
+        return 'unverified'
+
+    # OpenCV and PyAV can report the same stale header. Use a decoded frame
+    # beyond the sequential stop as evidence that the analysis missed content.
+    valid_timestamps = (math.isfinite(first_ms) and math.isfinite(last_ms)
+                        and 0 <= first_ms <= last_ms and (frames == 1 or first_ms < last_ms))
+    try:
+        if valid_timestamps and capture.set(cv2.CAP_PROP_POS_FRAMES, frames):
+            ok, frame = capture.read()
+            if ok and frame is not None:
+                later_ms = capture.get(cv2.CAP_PROP_POS_MSEC)
+                if math.isfinite(later_ms) and later_ms > last_ms:
+                    raise IncompleteVideoError(f'Incomplete source video: sequential decoding stopped after {frames:,} '
+                                               'frames, but a later source frame could still be decoded.')
+    except cv2.error:
+        pass
+    return 'unverified'
 
 
 def _validate_confidence(name: str, value: float) -> None:
@@ -264,10 +366,14 @@ def process_video(
             video_writer = resources.enter_context(output_writer(info))
             original_video_writer = resources.enter_context(original_writer(info)) if original_writer else None
             processing_start = perf_counter()
+            first_ms = last_ms = 0.0
             while max_frames is None or frames < max_frames:
                 ok, frame = capture.read()
                 if not ok:
                     break
+                last_ms = capture.get(cv2.CAP_PROP_POS_MSEC)
+                if frames == 0:
+                    first_ms = last_ms
                 if original_video_writer is not None:
                     original_video_writer.write(frame)
 
@@ -335,6 +441,7 @@ def process_video(
             elapsed = perf_counter() - processing_start
             if frames < 1:
                 raise ValueError('No frames decoded from this video.')
+            completion_status = _source_completion(source, capture, info, frames, max_frames, first_ms, last_ms)
 
     people_tracker = tracker.people[0]
     tracker_summary = {
@@ -370,4 +477,5 @@ def process_video(
         device=people_detector.device,
         cuda_peak_allocated_bytes=cuda_allocated,
         cuda_peak_reserved_bytes=cuda_reserved,
+        completion_status=completion_status,
     )

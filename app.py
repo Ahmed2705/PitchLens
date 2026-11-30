@@ -9,9 +9,10 @@ from tempfile import TemporaryDirectory
 from threading import Lock
 import time
 
-import streamlit as st
+if __name__ == '__main__':
+    os.environ['ULTRALYTICS_SAFE_LOAD'] = '1'
 
-os.environ.setdefault('ULTRALYTICS_SAFE_LOAD', '1')
+import streamlit as st
 
 from pitchlens.automatic_team import load_automatic_team_encoder
 from pitchlens.ball_detector import VideoDetectionSettings, video_detection_settings
@@ -19,6 +20,7 @@ from pitchlens.dashboard_analysis import CLASS_COLORS, TEAM_NAMES, VIDEO_SUFFIXE
 from pitchlens.detector import CLASS_NAMES
 from pitchlens.tracking import TrackingConfig
 from pitchlens.video_annotation import load_video_detectors, probe_video
+from pitchlens.video_processing import IncompleteVideoError
 
 
 @st.cache_resource(show_spinner=False)
@@ -54,9 +56,8 @@ def load_tracking_config() -> TrackingConfig:
         raise ValueError(f'Invalid tracking configuration ({path}): {exc}') from exc
 
 
-def sample_videos() -> dict[str, Path]:
-    default = Path(os.getenv('PITCHLENS_STORAGE_ROOT') or 'E:/PitchLensStorage') / 'footage'
-    directory = Path(os.getenv('PITCHLENS_SAMPLE_DIR') or default).expanduser()
+def sample_videos(storage_root: Path) -> dict[str, Path]:
+    directory = Path(os.getenv('PITCHLENS_SAMPLE_DIR') or storage_root / 'footage').expanduser()
     try:
         return {path.name: path for path in sorted(directory.iterdir()) if path.is_file()
                 and path.suffix.lower() in VIDEO_SUFFIXES}
@@ -138,7 +139,12 @@ def run_dashboard_analysis(source: Path, settings: VideoDetectionSettings, team_
         clear_result()
         st.session_state.analysis_result = result
         st.session_state.analysis_thresholds = thresholds
-        bar.progress(1.0, text=f'Analysis complete · {result.summary.frames:,} frames')
+        status = 'Analysis complete' if result.summary.completion_status == 'complete' else 'Analysis processed'
+        bar.progress(1.0, text=f'{status} · {result.summary.frames:,} frames')
+    except IncompleteVideoError as exc:
+        clear_result()
+        bar.empty()
+        st.error(str(exc))
     except KeyboardInterrupt:
         bar.empty()
         st.warning('Analysis was interrupted. Run Analysis to try again.')
@@ -184,6 +190,8 @@ def render_charts(result: DashboardResult) -> None:
 
 
 def render_result(result: DashboardResult, thresholds: tuple[float, float]) -> None:
+    if result.summary.completion_status == 'unverified':
+        st.warning('Source completeness could not be verified. Results cover the frames that decoded.')
     summary = result.summary
     st.subheader('Analysis results')
     st.caption(f'{summary.frames:,} frames processed  ·  {summary.elapsed_seconds:.2f} s  ·  '
@@ -264,7 +272,7 @@ def main() -> None:
     with source_column.container(border=True):
         st.subheader('Video input')
         upload = st.file_uploader('Upload football footage', type=[suffix[1:] for suffix in VIDEO_SUFFIXES])
-        samples = sample_videos()
+        samples = sample_videos(settings.storage_root)
         sample = st.selectbox('Or choose a sample', samples, index=None, placeholder='Select a sample video',
                               disabled=not samples or upload is not None)
         source = select_source(upload, samples.get(sample))

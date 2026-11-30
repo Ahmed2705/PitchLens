@@ -1,5 +1,8 @@
 """Contract tests for the frame detector with a controlled model backend."""
 
+import builtins
+import os
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,7 +12,7 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import torch
 
-from pitchlens.detector import Detection, Detector
+from pitchlens.detector import Detection, Detector, ultralytics_tasks
 
 
 class DetectorTests(unittest.TestCase):
@@ -24,6 +27,41 @@ class DetectorTests(unittest.TestCase):
         self.model_patch = patch("pitchlens.detector.YOLO", return_value=self.backend)
         self.model_factory = self.model_patch.start()
         self.addCleanup(self.model_patch.stop)
+
+    def test_production_launchers_enable_restricted_loading_before_imports(self):
+        class ImportReached(Exception):
+            pass
+
+        project = Path(__file__).resolve().parents[1]
+        original_import = builtins.__import__
+
+        def check_import(name, *args, **kwargs):
+            if name == 'streamlit' or name.startswith('pitchlens.'):
+                self.assertEqual(os.environ['ULTRALYTICS_SAFE_LOAD'], '1')
+                raise ImportReached
+            return original_import(name, *args, **kwargs)
+
+        for launcher in ('app.py', 'scripts/track_video.py', 'scripts/annotate_video.py'):
+            with (self.subTest(launcher=launcher), patch.dict(os.environ, {'ULTRALYTICS_SAFE_LOAD': '0'}),
+                  patch('builtins.__import__', side_effect=check_import), self.assertRaises(ImportReached)):
+                runpy.run_path(str(project / launcher), run_name='__main__')
+
+    def test_production_loading_fails_closed_if_disabled_or_unsupported(self):
+        for enabled, supported in ((False, True), (True, False)):
+            with (self.subTest(enabled=enabled, supported=supported),
+                  patch.object(ultralytics_tasks, 'SAFE_LOAD', enabled),
+                  patch.object(ultralytics_tasks._SafeLoad, 'SUPPORTED', supported),
+                  self.assertRaisesRegex(RuntimeError, 'Restricted checkpoint loading is required')):
+                Detector(self.weights, device='cpu', require_safe_loading=True)
+        self.model_factory.assert_not_called()
+
+    def test_production_loading_does_not_retry_a_rejected_checkpoint(self):
+        self.model_factory.side_effect = TypeError('types outside the supported Ultralytics checkpoint format')
+        with (patch.object(ultralytics_tasks, 'SAFE_LOAD', True),
+              patch.object(ultralytics_tasks._SafeLoad, 'SUPPORTED', True),
+              self.assertRaisesRegex(RuntimeError, 'outside the supported Ultralytics checkpoint format')):
+            Detector(self.weights, device='cpu', require_safe_loading=True)
+        self.model_factory.assert_called_once_with(str(self.weights.resolve()))
 
     @patch("pitchlens.detector.torch.cuda.is_available", return_value=False)
     def test_cpu_fallback_empty_result_and_model_loaded_once(self, _cuda):

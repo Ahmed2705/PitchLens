@@ -112,6 +112,8 @@ The tracking CLI runs the same processing engine as Streamlit. It uses the final
 
 Use `--config`, `--storage-root`, `--siglip-snapshot`, `--people-confidence`, `--ball-confidence` or `--max-frames` to configure a run. `--device auto` uses CUDA when available and otherwise uses CPU.
 
+The dashboard, tracking CLI, and standalone annotator use restricted loading for local inference checkpoints. Use the approved checkpoints with the pinned environment. Training and resume checkpoints must come from a trusted source. The tracking summary records whether processing completed, reached the requested frame limit, or ended with source completeness unverified. A credible early decoding stop fails analysis before outputs are published.
+
 ## Repository layout
 
 | Path | Responsibility |

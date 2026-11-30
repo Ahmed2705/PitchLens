@@ -232,6 +232,58 @@ class AnnotationResourceTests(unittest.TestCase):
 
 
 class AnnotationCliTests(unittest.TestCase):
+    def setup_annotation_run(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        source = root / 'input.mp4'
+        output = root / 'output.mp4'
+        with opencv_mp4_writer(source, VideoInfo(10., 96, 64, 1)) as writer:
+            writer.write(np.zeros((64, 96, 3), dtype=np.uint8))
+        self.enterContext(patch('sys.argv', ['annotate_video.py', '--input', str(source), '--output', str(output)]))
+        model = Mock(device='cpu', image_size=640, confidence=.25)
+        model.detect.return_value = []
+        loader = self.enterContext(patch.object(annotate_video, 'load_video_detectors', return_value=(model, model)))
+        return source, (output, output.with_suffix('.jpg'), output.with_suffix('.json')), loader
+
+    def test_all_existing_outputs_are_protected_before_loading_detectors(self):
+        source, outputs, load = self.setup_annotation_run()
+        for occupied in [(path,) for path in outputs] + [outputs]:
+            with self.subTest(occupied=occupied):
+                for path in occupied:
+                    path.write_bytes(b'keep')
+                with self.assertRaises(FileExistsError):
+                    annotate_video.main()
+                self.assertEqual(set(source.parent.iterdir()), {source, *occupied})
+                for path in occupied:
+                    self.assertEqual(path.read_bytes(), b'keep')
+                    path.unlink()
+        load.assert_not_called()
+
+    def test_failed_contact_sheet_and_failed_summary_leave_no_artifacts(self):
+        source, _, _ = self.setup_annotation_run()
+        with (patch.object(cv2, 'imwrite', return_value=False),
+              self.assertRaisesRegex(OSError, 'Cannot write contact sheet')):
+            annotate_video.main()
+        self.assertEqual(set(source.parent.iterdir()), {source})
+        with (patch.object(Path, 'write_text', side_effect=OSError('summary disk error')),
+              self.assertRaisesRegex(OSError, 'summary disk error')):
+            annotate_video.main()
+        self.assertEqual(set(source.parent.iterdir()), {source})
+
+    def test_late_annotation_collision_rolls_back_only_owned_outputs(self):
+        source, outputs, _ = self.setup_annotation_run()
+        original_link = annotate_video.OutputTransaction._link
+
+        def collide(transaction, staged, destination):
+            if destination == outputs[1]:
+                destination.write_bytes(b'late JPEG')
+            original_link(transaction, staged, destination)
+
+        with (patch.object(annotate_video.OutputTransaction, '_link', autospec=True, side_effect=collide),
+              self.assertRaises(FileExistsError)):
+            annotate_video.main()
+        self.assertEqual(set(source.parent.iterdir()), {source, outputs[1]})
+        self.assertEqual(outputs[1].read_bytes(), b'late JPEG')
+
     def test_annotates_video_with_production_defaults_and_independent_weights_override(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -262,8 +314,10 @@ class AnnotationCliTests(unittest.TestCase):
                           redirect_stdout(StringIO())):
                         annotate_video.main()
                     load_people.assert_called_once_with(expected_people, image_size=640, confidence=.25,
-                                                        candidate_confidence=None, device='cpu', people_only=True)
-                    load_ball.assert_called_once_with(expected_ball, BallDetectorConfig(), device='cpu')
+                                                        candidate_confidence=None, device='cpu', people_only=True,
+                                                        require_safe_loading=True)
+                    load_ball.assert_called_once_with(expected_ball, BallDetectorConfig(), device='cpu',
+                                                      require_safe_loading=True)
                     self.assertEqual(probe_video(output).frame_count, 1)
                     self.assertEqual([call.args[1] for call in labels.call_args_list],
                                      ['player 0.90', 'goalkeeper 0.85', 'referee 0.80', 'ball 0.80'])

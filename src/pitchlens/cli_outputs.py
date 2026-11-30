@@ -282,9 +282,10 @@ class _Fingerprint:
 class OutputTransaction:
     """Stage by unique ID and publish with an exclusive, recoverable manifest."""
 
-    def __init__(self, outputs: tuple[Path, ...]):
+    def __init__(self, outputs: tuple[Path, ...], *, artifact_names: tuple[str, ...] = ARTIFACT_NAMES):
         self.parent = outputs[0].parent.resolve()
         self.outputs = tuple(self.parent / path.name for path in outputs)
+        self.artifact_names = artifact_names
         key = hashlib.sha256(_path_key(self.outputs[-1]).casefold().encode()).hexdigest()
         self.manifest = self.parent / f'.pitchlens-{key}.transaction.json'
         self._keep_stage = False
@@ -304,7 +305,7 @@ class OutputTransaction:
         except OSError:
             stage.rmdir()
             raise
-        paths = tuple(stage / name for name in ARTIFACT_NAMES)
+        paths = tuple(stage / name for name in self.artifact_names)
         try:
             yield paths
         except (Exception, KeyboardInterrupt) as exc:
@@ -315,10 +316,9 @@ class OutputTransaction:
                     exc.add_note(f'Could not clean staging directory {stage}: {cleanup}')
             raise
 
-    @staticmethod
-    def _remove_stage(stage: Path, identity: tuple[int, int]) -> None:
+    def _remove_stage(self, stage: Path, identity: tuple[int, int]) -> None:
         if _stage_exists(stage, identity):
-            for name in (*ARTIFACT_NAMES, 'manifest.json'):
+            for name in (*self.artifact_names, 'manifest.json'):
                 (stage / name).unlink(missing_ok=True)
             stage.rmdir()
 
@@ -385,7 +385,8 @@ class OutputTransaction:
             try:
                 self._cleanup(stage, stage_identity, marker)
             except (OSError, RecoveryError, KeyboardInterrupt) as exc:
-                exc.add_note('All four outputs were published. If transaction metadata remains, rerun the same output command.')
+                exc.add_note(f'All {len(self.outputs)} outputs were published. '
+                             'If transaction metadata remains, rerun the same output command.')
                 raise
 
     def _recovery_state(self):
@@ -398,13 +399,13 @@ class OutputTransaction:
         stage = self.parent / transaction
         stage_identity = tuple(manifest['stage_identity'])
         if _stage_exists(stage, stage_identity):
-            if {path.name for path in stage.iterdir()} - {*ARTIFACT_NAMES, 'manifest.json'}:
+            if {path.name for path in stage.iterdir()} - {*self.artifact_names, 'manifest.json'}:
                 raise RecoveryError(f'Staging directory contains unrelated files: {stage}')
             if _entry(stage / 'manifest.json') is not None:
                 marker.verify(stage / 'manifest.json')
         pending = []
         report = None
-        for final, name, artifact in zip(self.outputs, ARTIFACT_NAMES, manifest['artifacts'], strict=True):
+        for final, name, artifact in zip(self.outputs, self.artifact_names, manifest['artifacts'], strict=True):
             path = stage / name
             if (_path_key(Path(artifact['final'])) != _path_key(final)
                     or _path_key(Path(artifact['staged'])) != _path_key(path)):

@@ -55,8 +55,8 @@ def load_video_detectors(
 ) -> tuple[Detector, BallDetector]:
     people = Detector(settings.people_weights, image_size=settings.people_image_size,
                       confidence=settings.people_confidence, candidate_confidence=candidate_confidence,
-                      device=device, people_only=True)
-    ball = BallDetector(settings.ball_weights, settings.ball_config, device=device)
+                      device=device, people_only=True, require_safe_loading=True)
+    ball = BallDetector(settings.ball_weights, settings.ball_config, device=device, require_safe_loading=True)
     return people, ball
 
 

@@ -2,7 +2,11 @@
 import argparse
 from dataclasses import asdict
 import json
+import os
 from pathlib import Path
+
+if __name__ == '__main__':
+    os.environ['ULTRALYTICS_SAFE_LOAD'] = '1'
 
 from pitchlens.ball_detector import video_detection_settings
 from pitchlens.cli_outputs import OutputTransaction, validate_outputs

@@ -9,11 +9,21 @@ import cv2
 import numpy as np
 
 from scripts.audit_foundation_datasets import (
-    ARCHIVES, NAMES, archive_members, audit_archive, pair_inventory, source_keys, yolo_annotations,
+    ARCHIVES, NAMES, archive_members, audit_archive, foundation_inventory, pair_inventory, source_keys, yolo_annotations,
 )
+from pitchlens.gsr_archive import MAX_DOWNLOAD
 
 
 class ArchiveTests(unittest.TestCase):
+    def test_inventory_keeps_legacy_values_and_labels_their_scope(self):
+        report = foundation_inventory({'sample': {'archive': {'bytes': 42}, 'rows': [1]}})
+        self.assertEqual(report['total_zip_bytes'], 42)
+        self.assertEqual(report['budget_bytes'], 2_500_000_000)
+        self.assertEqual(report['remaining_bytes'], 2_499_999_958)
+        self.assertEqual(report['budget_scope'], 'foundation_archive_subset')
+        self.assertIn('cumulative GSR project ledger', report['budget_note'])
+        self.assertEqual(report['datasets'], {'sample': {'archive': {'bytes': 42}}})
+        self.assertEqual(MAX_DOWNLOAD, 4_500_000_000)
     def archive(self, *entries):
         buffer = BytesIO()
         with ZipFile(buffer, "w") as archive:
